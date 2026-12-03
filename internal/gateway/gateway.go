@@ -55,6 +55,8 @@ type Gateway struct {
 
 	mu      sync.Mutex
 	tunnels map[*websocket.Conn]struct{}
+
+	web *web // nil without Login
 }
 
 // New returns a Gateway.
@@ -80,7 +82,8 @@ func New(cfg Config) *Gateway {
 	})
 	g.mux.HandleFunc("GET /api/v1/workspaces/{name}/ssh", g.connectSSH)
 	if cfg.Login != nil {
-		newWeb(*cfg.Login).register(g.mux)
+		g.web = newWeb(*cfg.Login)
+		g.web.register(g.mux)
 	}
 	return g
 }

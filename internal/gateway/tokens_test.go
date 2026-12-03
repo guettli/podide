@@ -59,3 +59,24 @@ func TestTokenAuthRejectsForeignTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCollectExpired(t *testing.T) {
+	scheme, _ := workspace.Scheme()
+	kc := fake.NewClientBuilder().WithScheme(scheme).Build()
+	now := time.Unix(1_000_000, 0)
+	s := &SecretTokenStore{Client: kc, Namespace: "podide", Now: func() time.Time { return now }}
+	ctx := context.Background()
+	short, _ := s.Create(ctx, Principal{Owner: "o"}, "c", time.Hour)
+	long, _ := s.Create(ctx, Principal{Owner: "o"}, "c", 48*time.Hour)
+	now = now.Add(2 * time.Hour)
+	n, err := s.CollectExpired(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("collected %d, %v", n, err)
+	}
+	var list corev1.SecretList
+	_ = kc.List(ctx, &list)
+	if len(list.Items) != 1 || list.Items[0].Name != tokenSecretName(HashToken(long)) {
+		t.Fatalf("left: %d secrets", len(list.Items))
+	}
+	_ = short
+}

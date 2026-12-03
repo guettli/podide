@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -19,16 +21,62 @@ type IdentityProvider interface {
 	Exchange(ctx context.Context, code, verifier, nonce string) (Principal, error)
 }
 
+// ErrNotAllowed means the IdP vouched for the user, but the gateway's
+// policy does not admit them.
+var ErrNotAllowed = errors.New("identity not allowed")
+
+// Policy decides who may use the gateway after the IdP authenticated
+// them. A public issuer (Google, GitHub via Dex) vouches for anybody, so
+// there is no default: set AllowAny explicitly to admit everyone the IdP
+// accepts.
+type Policy struct {
+	AllowAny bool
+	// Emails and EmailDomains admit users by a verified e-mail address
+	// (email_verified must be true).
+	Emails       []string
+	EmailDomains []string
+}
+
+// Empty reports whether the policy admits nobody.
+func (p Policy) Empty() bool {
+	return !p.AllowAny && len(p.Emails) == 0 && len(p.EmailDomains) == 0
+}
+
+func (p Policy) allows(email string, verified bool) bool {
+	if p.AllowAny {
+		return true
+	}
+	if !verified || email == "" {
+		return false
+	}
+	email = strings.ToLower(email)
+	if slices.Contains(p.Emails, email) {
+		return true
+	}
+	_, domain, ok := strings.Cut(email, "@")
+	return ok && slices.Contains(p.EmailDomains, domain)
+}
+
 // OIDCProvider implements IdentityProvider for any OpenID Connect issuer.
 type OIDCProvider struct {
 	issuer   string
 	oauth    oauth2.Config
 	verifier *oidc.IDTokenVerifier
+	policy   Policy
 }
 
 // NewOIDCProvider discovers the issuer. redirectURL is the gateway's
 // <external URL>/auth/callback, registered with the IdP.
-func NewOIDCProvider(ctx context.Context, issuer, clientID, clientSecret, redirectURL string) (*OIDCProvider, error) {
+func NewOIDCProvider(ctx context.Context, issuer, clientID, clientSecret, redirectURL string, policy Policy) (*OIDCProvider, error) {
+	if policy.Empty() {
+		return nil, errors.New("no login policy: allow e-mail addresses or domains, or allow any identity explicitly")
+	}
+	for i, e := range policy.Emails {
+		policy.Emails[i] = strings.ToLower(e)
+	}
+	for i, d := range policy.EmailDomains {
+		policy.EmailDomains[i] = strings.ToLower(strings.TrimPrefix(d, "@"))
+	}
 	p, err := oidc.NewProvider(ctx, issuer)
 	if err != nil {
 		return nil, fmt.Errorf("oidc discovery for %s: %w", issuer, err)
@@ -43,6 +91,7 @@ func NewOIDCProvider(ctx context.Context, issuer, clientID, clientSecret, redire
 			Scopes:       []string{oidc.ScopeOpenID, "email", "profile"},
 		},
 		verifier: p.Verifier(&oidc.Config{ClientID: clientID}),
+		policy:   policy,
 	}, nil
 }
 
@@ -71,10 +120,17 @@ func (o *OIDCProvider) Exchange(ctx context.Context, code, verifier, nonce strin
 	}
 	var claims struct {
 		Email             string `json:"email"`
+		EmailVerified     any    `json:"email_verified"` // bool, or "true" from some IdPs
 		PreferredUsername string `json:"preferred_username"`
 		Name              string `json:"name"`
 	}
-	_ = idt.Claims(&claims)
+	if err := idt.Claims(&claims); err != nil {
+		return Principal{}, fmt.Errorf("oidc: claims: %w", err)
+	}
+	verified := claims.EmailVerified == true || claims.EmailVerified == "true"
+	if !o.policy.allows(claims.Email, verified) {
+		return Principal{}, fmt.Errorf("%w: %s#%s (email %q, verified %v)", ErrNotAllowed, idt.Issuer, idt.Subject, claims.Email, verified)
+	}
 	name := claims.Email
 	if name == "" {
 		name = claims.PreferredUsername

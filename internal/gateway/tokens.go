@@ -118,6 +118,28 @@ func (s *SecretTokenStore) Create(ctx context.Context, p Principal, clientName s
 	return token, nil
 }
 
+// CollectExpired deletes the Secrets of expired tokens. It needs list and
+// delete on Secrets in the token namespace.
+func (s *SecretTokenStore) CollectExpired(ctx context.Context) (int, error) {
+	var list corev1.SecretList
+	if err := s.Client.List(ctx, &list, client.InNamespace(s.Namespace), client.MatchingLabels{labelToken: "true"}); err != nil {
+		return 0, fmt.Errorf("list token secrets: %w", err)
+	}
+	n := 0
+	for i := range list.Items {
+		sec := &list.Items[i]
+		expires, err := time.Parse(time.RFC3339, string(sec.Data["expires"]))
+		if err == nil && s.now().Before(expires) {
+			continue
+		}
+		if err := s.Client.Delete(ctx, sec); err != nil && !apierrors.IsNotFound(err) {
+			return n, fmt.Errorf("delete token secret %s: %w", sec.Name, err)
+		}
+		n++
+	}
+	return n, nil
+}
+
 // Lookup implements TokenStore.
 func (s *SecretTokenStore) Lookup(ctx context.Context, token string) (Principal, error) {
 	hash := HashToken(token)

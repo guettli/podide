@@ -102,8 +102,14 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
 - The CLI gets its token through a device login approved in the browser; it
   works over ssh, too. Pending device logins live in the gateway's memory,
   so the gateway runs as a single replica until they move to the cluster.
-- API tokens are Secrets named after the token's hash (`get` only, no
-  `list`); the browser session is an HMAC-signed cookie.
+- API tokens are Secrets named after the token's hash, in the gateway's own
+  namespace (apart from the workspaces); an hourly loop deletes expired
+  ones (`list`, `delete`). Revoke a token by deleting its Secret; a page to
+  list and revoke your own tokens comes later. The browser session is an
+  HMAC-signed cookie.
+- Who may log in is explicit: verified e-mail addresses or domains, or
+  `--allow-any-identity` for a private issuer. Tokens per owner and
+  pending device logins per client address are rate limited.
 
 ### 3.4 Network and RBAC
 

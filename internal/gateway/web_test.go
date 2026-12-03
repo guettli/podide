@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,6 +60,7 @@ func (s *syncBuffer) String() string {
 }
 
 type loginEnv struct {
+	web     *web
 	srv     *httptest.Server
 	tokens  *MemoryTokenStore
 	browser *http.Client
@@ -80,7 +82,7 @@ func newLoginEnv(t *testing.T) *loginEnv {
 		Login:      &LoginConfig{ExternalURL: ext, Identity: idp, SessionKey: key, Tokens: tokens},
 	})
 	jar, _ := cookiejar.New(nil)
-	return &loginEnv{srv: srv, tokens: tokens, browser: &http.Client{Jar: jar}}
+	return &loginEnv{web: g.web, srv: srv, tokens: tokens, browser: &http.Client{Jar: jar}}
 }
 
 var (
@@ -104,7 +106,7 @@ func (e *loginEnv) startLogin(t *testing.T) (string, chan error, string) {
 	go func() {
 		_, err := client.Login(context.Background(), out, client.LoginOptions{
 			Server: e.srv.URL, TokenFile: tokenFile, Client: "laptop",
-			Sleep: func(time.Duration) { time.Sleep(10 * time.Millisecond) },
+			Sleep: func(context.Context, time.Duration) { time.Sleep(10 * time.Millisecond) },
 		})
 		done <- err
 	}()
@@ -180,7 +182,7 @@ func TestDeviceLoginApprove(t *testing.T) {
 	}
 	// The code is used up.
 	_, page = e.post(t, url.Values{"code": {code}, "csrf": {csrf}, "action": {"approve"}}, e.srv.URL)
-	if !strings.Contains(page, "Unknown or expired code") {
+	if !strings.Contains(page, "already used code") {
 		t.Errorf("second approval:\n%s", page)
 	}
 }
@@ -247,32 +249,28 @@ func TestPagesForbidFraming(t *testing.T) {
 	}
 }
 
-func TestLocalPath(t *testing.T) {
-	for in, want := range map[string]string{
-		"/cli-login?code=X": "/cli-login?code=X",
-		"//evil.com":        "/",
-		`/\evil.com`:        "/",
-		"https://evil.com":  "/",
-		"":                  "/",
-	} {
-		if got := localPath(in); got != want {
-			t.Errorf("localPath(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestPollHandsOutTokenOnce(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
-	dl := &deviceLogins{now: func() time.Time { return now }, byDevice: map[string]*deviceLogin{}, byUser: map[string]*deviceLogin{}}
-	d, err := dl.start("laptop")
+	dl := newDeviceLogins(func() time.Time { return now })
+	d, err := dl.start("laptop", "192.0.2.1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := dl.poll(d.deviceCode); got.Status != "pending" {
 		t.Fatalf("poll = %+v", got)
 	}
-	if !dl.decide(d.userCode, Principal{Owner: "o"}, "tok") {
-		t.Fatal("decide failed")
+	if dl.reserve(d.userCode) == nil {
+		t.Fatal("reserve failed")
+	}
+	if dl.reserve(d.userCode) != nil {
+		t.Fatal("reserved twice")
+	}
+	if got := dl.poll(d.deviceCode); got.Status != "pending" {
+		t.Fatalf("poll while approving = %+v", got)
+	}
+	dl.approve(d.userCode, Principal{Owner: "o"}, "tok")
+	if dl.deny(d.userCode) {
+		t.Fatal("denied after approval")
 	}
 	if got := dl.poll(d.deviceCode); got.Status != "approved" || got.Token != "tok" {
 		t.Fatalf("poll = %+v", got)
@@ -280,9 +278,92 @@ func TestPollHandsOutTokenOnce(t *testing.T) {
 	if got := dl.poll(d.deviceCode); got.Status != "expired" || got.Token != "" {
 		t.Fatalf("second poll = %+v", got)
 	}
-	d2, _ := dl.start("laptop")
+	d2, _ := dl.start("laptop", "192.0.2.1")
 	now = now.Add(deviceTTL)
 	if got := dl.poll(d2.deviceCode); got.Status != "expired" {
 		t.Fatalf("expired poll = %+v", got)
+	}
+	if dl.reserve(d2.userCode) != nil {
+		t.Fatal("expired code reserved")
+	}
+}
+
+func TestStartLimitPerAddress(t *testing.T) {
+	dl := newDeviceLogins(time.Now)
+	for i := range maxPendingPerIP {
+		if _, err := dl.start("c", "192.0.2.1"); err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+	}
+	if _, err := dl.start("c", "192.0.2.1"); !errors.Is(err, errTooManyLogins) {
+		t.Fatalf("over the limit: %v", err)
+	}
+	if _, err := dl.start("c", "192.0.2.2"); err != nil {
+		t.Fatalf("another address is blocked: %v", err)
+	}
+}
+
+func TestApprovalLimit(t *testing.T) {
+	e := newLoginEnv(t)
+	e.web.approvals.limit = 1
+	code, done, _ := e.startLogin(t)
+	csrf := e.signIn(t)
+	if _, page := e.post(t, url.Values{"code": {code}, "csrf": {csrf}, "action": {"approve"}}, ""); !strings.Contains(page, "Approved") {
+		t.Fatalf("first approval:\n%s", page)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	code2, _, _ := e.startLogin(t)
+	status, _ := e.post(t, url.Values{"code": {code2}, "csrf": {csrf}, "action": {"approve"}}, "")
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("second approval: %d", status)
+	}
+	// The code stays usable once the limit allows again.
+	if e.web.devices.pending(normalizeUserCode(code2)) == nil {
+		t.Fatal("refused approval used up the code")
+	}
+}
+
+func TestIdPErrorIsNotEchoed(t *testing.T) {
+	e := newLoginEnv(t)
+	// Stop at the redirect to the IdP and come back with an error.
+	jar, _ := cookiejar.New(nil)
+	b := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	r1, err := b.Get(e.srv.URL + "/auth/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r1.Body.Close()
+	loc, _ := url.Parse(r1.Header.Get("Location"))
+	r2, err := b.Get(e.srv.URL + "/auth/callback?state=" + loc.Query().Get("state") + "&error=Call+0900+now")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r2.Body.Close() }()
+	if page := body(t, r2); strings.Contains(page, "0900") || r2.StatusCode != http.StatusForbidden {
+		t.Fatalf("%d\n%s", r2.StatusCode, page)
+	}
+}
+
+func TestLogoutRefusesCrossOrigin(t *testing.T) {
+	e := newLoginEnv(t)
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/auth/logout", nil)
+	req.Header.Set("Origin", "https://evil.example.com")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || len(resp.Cookies()) != 0 {
+		t.Fatalf("%d %v", resp.StatusCode, resp.Cookies())
+	}
+}
+
+func TestSecureCookiesBehindHTTPS(t *testing.T) {
+	ext, _ := url.Parse("https://podide.example.com")
+	wb := newWeb(LoginConfig{ExternalURL: ext, SessionKey: []byte("0123456789abcdef0123456789abcdef")})
+	if !wb.cookies.secure {
+		t.Fatal("cookies not Secure for an https external URL")
 	}
 }

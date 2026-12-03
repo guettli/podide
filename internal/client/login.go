@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"time"
 )
 
@@ -18,7 +19,7 @@ type LoginOptions struct {
 	TokenFile string // "" means TokenFile(Server)
 	Client    string // shown on the approval page; "" means the host name
 	HTTP      *http.Client
-	Sleep     func(time.Duration) // nil means time.Sleep
+	Sleep     func(context.Context, time.Duration) // nil: wait, or stop when ctx ends
 }
 
 // LoginResult is what Login stored.
@@ -28,13 +29,16 @@ type LoginResult struct {
 }
 
 type loginStart struct {
-	DeviceCode              string `json:"deviceCode"`
-	UserCode                string `json:"userCode"`
-	VerificationURL         string `json:"verificationUrl"`
-	VerificationURLComplete string `json:"verificationUrlComplete"`
-	ExpiresIn               int    `json:"expiresIn"`
-	Interval                int    `json:"interval"`
+	DeviceCode      string `json:"deviceCode"`
+	UserCode        string `json:"userCode"`
+	VerificationURL string `json:"verificationUrl"`
+	ExpiresIn       int    `json:"expiresIn"`
+	Interval        int    `json:"interval"`
 }
+
+// tokenRE is what a podide API token looks like; anything else from the
+// server is not written to disk.
+var tokenRE = regexp.MustCompile(`^pdt_[A-Za-z0-9_-]{20,200}$`)
 
 type loginPoll struct {
 	Status string `json:"status"`
@@ -62,7 +66,12 @@ func Login(ctx context.Context, out io.Writer, opts LoginOptions) (*LoginResult,
 	}
 	sleep := opts.Sleep
 	if sleep == nil {
-		sleep = time.Sleep
+		sleep = func(ctx context.Context, d time.Duration) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(d):
+			}
+		}
 	}
 	clientName := opts.Client
 	if clientName == "" {
@@ -73,12 +82,15 @@ func Login(ctx context.Context, out io.Writer, opts LoginOptions) (*LoginResult,
 	if err := postJSON(ctx, hc, u.String()+"/api/v1/cli-login/start", map[string]string{"client": clientName}, &start); err != nil {
 		return nil, fmt.Errorf("start login: %w", err)
 	}
-	_, _ = fmt.Fprintf(out, "Open %s\nand enter the code: %s\n\n(or open %s)\n\nWaiting for approval...\n",
-		printable(start.VerificationURL), printable(start.UserCode), printable(start.VerificationURLComplete))
+	_, _ = fmt.Fprintf(out, "Open %s\nand enter the code: %s\n\nWaiting for approval...\n",
+		printable(start.VerificationURL), printable(start.UserCode))
 
 	interval := time.Duration(start.Interval) * time.Second
-	if interval < time.Second {
+	if interval < time.Second || interval > 30*time.Second {
 		interval = 2 * time.Second
+	}
+	if start.ExpiresIn <= 0 || start.ExpiresIn > 3600 {
+		start.ExpiresIn = 600
 	}
 	deadline := time.Now().Add(time.Duration(start.ExpiresIn)*time.Second + interval)
 	var poll loginPoll
@@ -95,7 +107,7 @@ func Login(ctx context.Context, out io.Writer, opts LoginOptions) (*LoginResult,
 		if time.Now().After(deadline) {
 			return nil, errors.New("login expired; run podide login again")
 		}
-		sleep(interval)
+		sleep(ctx, interval)
 	}
 	switch poll.Status {
 	case "approved":
@@ -104,8 +116,8 @@ func Login(ctx context.Context, out io.Writer, opts LoginOptions) (*LoginResult,
 	default:
 		return nil, errors.New("login expired; run podide login again")
 	}
-	if poll.Token == "" {
-		return nil, errors.New("the gateway approved the login but sent no token")
+	if !tokenRE.MatchString(poll.Token) {
+		return nil, errors.New("the gateway approved the login but sent no valid token")
 	}
 	if err := WriteToken(tokenFile, poll.Token); err != nil {
 		return nil, err
