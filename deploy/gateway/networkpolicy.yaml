@@ -1,0 +1,23 @@
+# Workspace pods accept connections only from the gateway, so the SSH
+# tunnel (owner check, token, certificate) is the only way in. Port
+# forwards for previews go through SSH as well. Needs a CNI that enforces
+# NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workspaces-from-gateway-only
+  namespace: podide-workspaces
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: podide
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: podide-gateway
+      ports:
+        - port: 2222
+          protocol: TCP

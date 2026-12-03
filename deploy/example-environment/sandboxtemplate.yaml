@@ -1,0 +1,39 @@
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: debian
+spec:
+  # The gateway passes the owner's SSH principal as PODIDE_SSH_PRINCIPALS in
+  # the claim; agent-sandbox's default (Disallowed) would reject it.
+  envVarsInjectionPolicy: Allowed
+  # Managed (the default) keeps agent-sandbox's policy: ingress only from its
+  # router, egress to the public internet (VS Code downloads its server).
+  # The namespace's workspaces-from-gateway-only policy (deploy/gateway) adds
+  # the gateway on port 2222; NetworkPolicies add up.
+  podTemplate:
+    spec:
+      # runtimeClassName: gvisor
+      containers:
+        - name: workspace
+          # Built from devcontainer.json next to this file, e.g. with
+          # devcontainer build --image-name ghcr.io/you/podide-debian.
+          image: ghcr.io/you/podide-debian:latest
+          # Root step first, then sshd as the workspace user.
+          command: [/bin/sh, -c]
+          args:
+            - >-
+              /usr/local/libexec/podide-sshd-prepare &&
+              exec setpriv --reuid=vscode --regid=vscode --init-groups
+              env HOME=/home/vscode USER=vscode /usr/local/bin/podide-sshd
+          env:
+            - name: TARGET_USER
+              value: vscode
+          ports:
+            - name: ssh
+              containerPort: 2222
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 4Gi

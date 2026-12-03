@@ -1,0 +1,11 @@
+# The gateway (and its token Secrets) and the workspaces live apart: the
+# gateway can read Secrets only in its own namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: podide
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: podide-workspaces

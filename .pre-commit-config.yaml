@@ -9,6 +9,7 @@ repos:
       - id: check-executables-have-shebangs
       - id: check-merge-conflict
       - id: check-yaml
+        args: [--allow-multiple-documents]
       - id: end-of-file-fixer
       - id: trailing-whitespace
 
@@ -41,6 +42,14 @@ repos:
         entry: goreleaser check
         language: system
         files: ^\.goreleaser\.yaml$
+        pass_filenames: false
+      - id: kubeconform
+        name: kubeconform (deploy/)
+        # agent-sandbox's CRDs have no published schema; those resources are
+        # checked by internal/workspace's example test instead.
+        entry: sh -c 'for d in deploy/gateway deploy/example-environment; do kubectl kustomize "$d" | kubeconform -strict -summary -ignore-missing-schemas - || exit 1; done'
+        language: system
+        files: ^deploy/
         pass_filenames: false
       - id: go-test
         name: go test

@@ -1,0 +1,9 @@
+# An environment users can create workspaces from: a SandboxTemplate and a
+# SandboxWarmPool labelled podide.sharedinbox.de/enabled. Replace the image
+# with one built from devcontainer.json in this directory.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: podide-workspaces
+resources:
+  - sandboxtemplate.yaml
+  - sandboxwarmpool.yaml
