@@ -20,6 +20,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/guettli/podide/internal/sshca"
 	"github.com/guettli/podide/internal/workspace"
 )
 
@@ -46,6 +47,11 @@ type Config struct {
 	// Login enables the browser login and `podide login`; nil disables
 	// them (tokens then come from elsewhere, e.g. a static token file).
 	Login *LoginConfig
+	// CA signs user certificates; nil disables the certificate endpoints.
+	CA *sshca.CA
+	// CertTTL is how long user certificates are valid; 0 means
+	// DefaultCertTTL.
+	CertTTL time.Duration
 }
 
 // Gateway serves podide's HTTP API.
@@ -76,11 +82,18 @@ func New(cfg Config) *Gateway {
 	if cfg.PingTimeout == 0 {
 		cfg.PingTimeout = 30 * time.Second
 	}
+	if cfg.CertTTL == 0 {
+		cfg.CertTTL = DefaultCertTTL
+	}
 	g := &Gateway{cfg: cfg, mux: http.NewServeMux(), tunnels: map[*websocket.Conn]struct{}{}}
 	g.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok\n")
 	})
 	g.mux.HandleFunc("GET /api/v1/workspaces/{name}/ssh", g.connectSSH)
+	if cfg.CA != nil {
+		g.mux.HandleFunc("POST /api/v1/ssh/certificate", g.signCert)
+		g.mux.HandleFunc("GET /api/v1/ssh/user-ca", g.userCA)
+	}
 	if cfg.Login != nil {
 		g.web = newWeb(*cfg.Login)
 		g.web.register(g.mux)

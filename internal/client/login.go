@@ -126,6 +126,10 @@ func Login(ctx context.Context, out io.Writer, opts LoginOptions) (*LoginResult,
 }
 
 func postJSON(ctx context.Context, hc *http.Client, u string, body, out any) error {
+	return postJSONAuth(ctx, hc, u, "", body, out)
+}
+
+func postJSONAuth(ctx context.Context, hc *http.Client, u, token string, body, out any) error {
 	b, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -135,6 +139,9 @@ func postJSON(ctx context.Context, hc *http.Client, u string, body, out any) err
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return err

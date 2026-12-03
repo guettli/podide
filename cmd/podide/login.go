@@ -36,11 +36,7 @@ func newLoginCmd() *cobra.Command {
 			// Check the ssh config can be written before the user approves.
 			var block string
 			if !noSSHConfig {
-				self, err := client.SelfCommand()
-				if err != nil {
-					return err
-				}
-				if block, err = client.SSHBlock(self, u.String(), prefix, opts.TokenFile); err != nil {
+				if block, err = sshBlock(u, prefix, opts.TokenFile); err != nil {
 					return err
 				}
 			}
@@ -49,6 +45,12 @@ func newLoginCmd() *cobra.Command {
 				return err
 			}
 			_, _ = fmt.Fprintf(out, "\nSigned in as %s. Token written to %s.\n", res.Name, res.TokenFile)
+			if _, err := client.RefreshCert(cmd.Context(), client.CertOptions{
+				Server: u.String(), TokenFile: opts.TokenFile, Force: true,
+			}); err != nil {
+				// Not fatal: the ssh config renews it before each connection.
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: no SSH certificate yet (%v); ssh will retry.\n", err)
+			}
 			if noSSHConfig {
 				return nil
 			}

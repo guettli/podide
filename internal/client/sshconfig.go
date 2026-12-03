@@ -56,27 +56,55 @@ func quotePath(path string, windows bool) (string, error) {
 	return path, nil
 }
 
-// SSHBlock is the ssh config block that sends every <prefix>--* alias
-// through `podide ssh-proxy` to server. command is the podide binary as
-// SelfCommand returns it; tokenFile is "" or an absolute path.
-func SSHBlock(command, server, prefix, tokenFile string) (string, error) {
-	if !ValidAliasPrefix(prefix) {
-		return "", fmt.Errorf("invalid alias prefix %q", prefix)
+// BlockOptions describe the ssh config block for one gateway.
+type BlockOptions struct {
+	Command   string // the podide binary, as SelfCommand returns it
+	Server    string
+	Prefix    string
+	TokenFile string // "" or an absolute path
+	KeyFile   string // absolute paths of podide's key and certificate
+	CertFile  string
+}
+
+// SSHBlock is the ssh config that sends every <prefix>--* alias through
+// `podide ssh-proxy` to the gateway. A Match exec line runs `podide
+// ssh-cert` first: ssh evaluates it while reading its config, before it
+// loads the certificate (the ProxyCommand would be too late), and only
+// for hosts the Match's host pattern already matched.
+func SSHBlock(o BlockOptions) (string, error) {
+	if !ValidAliasPrefix(o.Prefix) {
+		return "", fmt.Errorf("invalid alias prefix %q", o.Prefix)
 	}
-	u, err := ParseServer(server)
+	u, err := ParseServer(o.Server)
 	if err != nil {
 		return "", err
 	}
-	extra := ""
-	if tokenFile != "" {
-		t, err := quotePath(tokenFile, runtime.GOOS == "windows")
+	windows := runtime.GOOS == "windows"
+	tokenArg := ""
+	if o.TokenFile != "" {
+		t, err := quotePath(o.TokenFile, windows)
 		if err != nil {
 			return "", fmt.Errorf("token file: %w", err)
 		}
-		extra = " --token-file " + t
+		tokenArg = " --token-file " + t
 	}
-	return "Host " + prefix + "--*\n" +
-		"  ProxyCommand " + command + " ssh-proxy --server " + u.String() + " --alias-prefix " + prefix + extra + " --host-alias %n\n" +
+	key, err := quotePath(o.KeyFile, windows)
+	if err != nil {
+		return "", fmt.Errorf("key file: %w", err)
+	}
+	cert, err := quotePath(o.CertFile, windows)
+	if err != nil {
+		return "", fmt.Errorf("certificate file: %w", err)
+	}
+	// Inside exec "…" the command's own quotes are escaped; quotePath
+	// allows no other quotes or backslashes.
+	refresh := strings.ReplaceAll(o.Command+" ssh-cert --server "+u.String()+tokenArg, `"`, `\"`)
+	return "Match host " + o.Prefix + "--* exec \"" + refresh + "\"\n" +
+		"Host " + o.Prefix + "--*\n" +
+		"  ProxyCommand " + o.Command + " ssh-proxy --server " + u.String() + " --alias-prefix " + o.Prefix + tokenArg + " --host-alias %n\n" +
+		"  IdentityFile " + key + "\n" +
+		"  CertificateFile " + cert + "\n" +
+		"  IdentitiesOnly yes\n" +
 		"  StrictHostKeyChecking accept-new\n" +
 		"  UserKnownHostsFile ~/.ssh/known_hosts_podide\n" +
 		"  ServerAliveInterval 30\n", nil
