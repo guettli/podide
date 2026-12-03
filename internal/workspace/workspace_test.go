@@ -78,7 +78,7 @@ func TestStoreGet(t *testing.T) {
 
 func TestClaimNameIsPerOwner(t *testing.T) {
 	a, b := ClaimName("alice", "dev"), ClaimName("bob", "dev")
-	if a == b || len(a) != len("dev")+9 {
+	if a == b || len(a) != len("dev")+17 {
 		t.Errorf("claim names %q %q", a, b)
 	}
 	if long := ClaimName("alice", "a234567890123456789012345678901234567890"); len(long) > 63 {

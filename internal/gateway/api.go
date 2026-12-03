@@ -180,7 +180,12 @@ func (g *Gateway) deleteWorkspace(w http.ResponseWriter, r *http.Request, p Prin
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if err := g.cfg.Manager.Delete(r.Context(), ws); err != nil && !errors.Is(err, workspace.ErrNotFound) {
+	err = g.cfg.Manager.Delete(r.Context(), ws)
+	switch {
+	case errors.Is(err, workspace.ErrChanged):
+		writeError(w, http.StatusConflict, "workspace "+name+" was replaced meanwhile; list and try again", "workspace-changed")
+		return
+	case err != nil && !errors.Is(err, workspace.ErrNotFound):
 		g.backendError(w, r, "delete workspace", err)
 		return
 	}

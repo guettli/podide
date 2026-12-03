@@ -55,6 +55,9 @@ var (
 	// ErrExists is returned when the owner already has a workspace of that
 	// name (possibly one still being deleted).
 	ErrExists = errors.New("workspace name is taken")
+	// ErrChanged is returned when the workspace was replaced between
+	// reading and deleting it.
+	ErrChanged = errors.New("workspace changed meanwhile")
 	// ErrUnknownEnvironment is returned for a pool that does not exist or
 	// is not offered.
 	ErrUnknownEnvironment = errors.New("unknown environment")
@@ -75,7 +78,8 @@ var dnsNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
 
 // ClaimName is the SandboxClaim of owner's workspace name.
 func ClaimName(owner, name string) string {
-	return name + "-" + strings.TrimPrefix(sshca.OwnerPrincipal(owner), "podide-")[:8]
+	// 16 hex digits (64 bits): owners do not collide; 40+1+16 = 57 <= 63.
+	return name + "-" + strings.TrimPrefix(sshca.OwnerPrincipal(owner), "podide-")[:16]
 }
 
 // Workspace is the gateway's view of one SandboxClaim.
@@ -276,8 +280,11 @@ func (s *Store) Create(ctx context.Context, name, environment, owner string) (*W
 func (s *Store) Delete(ctx context.Context, w *Workspace) error {
 	c := &extv1beta1.SandboxClaim{ObjectMeta: metav1.ObjectMeta{Name: w.ClaimName, Namespace: s.Namespace}}
 	err := s.Client.Delete(ctx, c, client.Preconditions{UID: &w.UID}, client.PropagationPolicy(metav1.DeletePropagationForeground))
-	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+	if apierrors.IsNotFound(err) {
 		return ErrNotFound
+	}
+	if apierrors.IsConflict(err) {
+		return ErrChanged
 	}
 	if err != nil {
 		return fmt.Errorf("delete SandboxClaim %s: %w", w.ClaimName, err)
