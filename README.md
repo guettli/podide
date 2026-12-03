@@ -42,5 +42,12 @@ mise run check    # run every check CI runs
 mise run snapshot # build release artifacts into dist/
 ```
 
-Release: push a tag `vX.Y.Z`; the release workflow publishes the binaries,
-the gateway image and the sshd feature.
+Release: `git tag vX.Y.Z && git push origin vX.Y.Z` on a commit of main;
+the release workflow runs the checks and publishes the binaries (with build
+provenance), the gateway image and the sshd feature. After the very first
+release, set both ghcr packages (`podide-gateway` and `podide/sshd`) to
+public in their package settings: new packages start private.
+
+The gateway image runs as uid 65532 and listens on :8080 (`-listen`). Mount
+its secrets (CA key, OIDC client secret, session key) readable for that uid,
+e.g. with `fsGroup: 65532` when using `defaultMode: 0400`.
