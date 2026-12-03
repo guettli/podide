@@ -58,8 +58,13 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
 
 ### 3.1 State lives in Kubernetes objects
 
-- A workspace is a `SandboxClaim` annotated `podide.sharedinbox.de/owner=<issuer>#<sub>`.
-- Templates offered to users carry the label `podide.sharedinbox.de/enabled=true`.
+- A workspace is a `SandboxClaim` labelled `podide.sharedinbox.de/workspace=true`
+  and annotated `podide.sharedinbox.de/owner=<issuer>#<sub>`.
+- In agent-sandbox v1beta1 a claim references a `SandboxWarmPool`, which
+  references the `SandboxTemplate`. Environments offered to users are warm
+  pools labelled `podide.sharedinbox.de/enabled=true`.
+- The claim's status mirrors the Pod IPs, so the gateway needs no access to
+  Pods.
 - API tokens are stored hashed (Secret first, maybe a CRD later).
 - No database; everything fits GitOps. Revisit only if token volume demands it.
 
