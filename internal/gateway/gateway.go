@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,6 +49,9 @@ type Config struct {
 type Gateway struct {
 	cfg Config
 	mux *http.ServeMux
+
+	mu      sync.Mutex
+	tunnels map[*websocket.Conn]struct{}
 }
 
 // New returns a Gateway.
@@ -67,7 +71,7 @@ func New(cfg Config) *Gateway {
 	if cfg.PingTimeout == 0 {
 		cfg.PingTimeout = 30 * time.Second
 	}
-	g := &Gateway{cfg: cfg, mux: http.NewServeMux()}
+	g := &Gateway{cfg: cfg, mux: http.NewServeMux(), tunnels: map[*websocket.Conn]struct{}{}}
 	g.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok\n")
 	})
@@ -112,11 +116,13 @@ func (g *Gateway) connectSSH(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		slog.ErrorContext(r.Context(), "get workspace", "workspace", name, "err", err)
-		writeError(w, http.StatusBadGateway, "cannot look up the workspace; see the gateway log", "")
+		writeError(w, http.StatusBadGateway, "cannot look up the workspace; see the gateway log", "backend-error")
 		return
 	case ws.Owner == "" || ws.Owner != p.Owner:
-		// Checked before readiness, so others learn nothing about its state.
-		writeError(w, http.StatusForbidden, "only the workspace's owner can connect to it", "forbidden")
+		// The same answer as for a missing workspace, checked before
+		// readiness: others learn neither that it exists nor its state.
+		slog.InfoContext(r.Context(), "ssh tunnel refused: not the owner", "workspace", name, "caller", p.Owner)
+		writeError(w, http.StatusNotFound, "workspace "+name+" not found", "workspace-not-found")
 		return
 	case !ws.Ready:
 		msg := "workspace " + name + " is not ready yet"
@@ -126,11 +132,17 @@ func (g *Gateway) connectSSH(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, msg, "workspace-starting")
 		return
 	}
-	addr := net.JoinHostPort(ws.PodIP, strconv.Itoa(g.cfg.SSHPort))
+	ip, err := netip.ParseAddr(ws.PodIP)
+	if err != nil || !podAddr(ip) {
+		slog.ErrorContext(r.Context(), "workspace has an unusable pod IP", "workspace", name, "ip", ws.PodIP)
+		writeError(w, http.StatusBadGateway, "the workspace reports an unusable pod IP; see the gateway log", "backend-error")
+		return
+	}
+	addr := net.JoinHostPort(ip.String(), strconv.Itoa(g.cfg.SSHPort))
 	backend, err := g.cfg.Dial(r.Context(), addr)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "dial sshd", "workspace", name, "addr", addr, "err", err)
-		writeError(w, http.StatusBadGateway, "cannot reach the workspace's sshd; see the gateway log", "")
+		writeError(w, http.StatusBadGateway, "cannot reach the workspace's sshd; see the gateway log", "sshd-unreachable")
 		return
 	}
 	defer func() { _ = backend.Close() }()
@@ -140,6 +152,11 @@ func (g *Gateway) connectSSH(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return // Accept has answered the request.
 	}
+	if !g.track(c) {
+		_ = c.Close(websocket.StatusTryAgainLater, "gateway restarting, reconnect")
+		return
+	}
+	defer g.untrack(c)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	conn := websocket.NetConn(ctx, c, websocket.MessageBinary)
@@ -154,6 +171,45 @@ func (g *Gateway) connectSSH(w http.ResponseWriter, r *http.Request) {
 	up, down := relay(conn, backend)
 	slog.InfoContext(ctx, "ssh tunnel closed", "workspace", name, "owner", p.Owner,
 		"bytes_up", up, "bytes_down", down, "duration", time.Since(start).Round(time.Second))
+}
+
+// podAddr reports whether ip can be a pod's address: not loopback,
+// unspecified, link-local or multicast, which a broken or forged status
+// could otherwise point the gateway at.
+func podAddr(ip netip.Addr) bool {
+	return ip.IsValid() && !ip.IsLoopback() && !ip.IsUnspecified() &&
+		!ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsMulticast()
+}
+
+// track registers an open tunnel; it is false once Shutdown has begun.
+func (g *Gateway) track(c *websocket.Conn) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.tunnels == nil {
+		return false
+	}
+	g.tunnels[c] = struct{}{}
+	return true
+}
+
+func (g *Gateway) untrack(c *websocket.Conn) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.tunnels, c)
+}
+
+// Shutdown closes every open tunnel with "try again later" (1013, not
+// 1001: clients read "going away" as a normal end), so clients learn
+// why their ssh session ended, and refuses new ones. http.Server.Shutdown
+// does not wait for these hijacked connections.
+func (g *Gateway) Shutdown() {
+	g.mu.Lock()
+	open := g.tunnels
+	g.tunnels = nil
+	g.mu.Unlock()
+	for c := range open {
+		_ = c.Close(websocket.StatusTryAgainLater, "gateway restarting, reconnect")
+	}
 }
 
 func (g *Gateway) pingLoop(ctx context.Context, c *websocket.Conn, conn net.Conn, name string) {

@@ -33,6 +33,7 @@ func TestStoreGet(t *testing.T) {
 		claim("starting", managed, owner, metav1.ConditionFalse),
 		claim("ready-no-ip", managed, owner, metav1.ConditionTrue),
 		claim("foreign", nil, owner, metav1.ConditionTrue, "10.0.0.6"),
+		claim("dual", managed, owner, metav1.ConditionTrue, "fd00::5", "10.0.0.7"),
 	).Build()
 	s := &Store{Client: kc, Namespace: "ws"}
 	ctx := context.Background()
@@ -47,6 +48,9 @@ func TestStoreGet(t *testing.T) {
 	}
 	if w, err = s.Get(ctx, "ready-no-ip"); err != nil || w.Ready {
 		t.Errorf("ready-no-ip: %+v, %v", w, err)
+	}
+	if w, err = s.Get(ctx, "dual"); err != nil || w.PodIP != "fd00::5" {
+		t.Errorf("dual: %+v, %v", w, err)
 	}
 	for _, name := range []string{"foreign", "missing"} {
 		if _, err := s.Get(ctx, name); !errors.Is(err, ErrNotFound) {

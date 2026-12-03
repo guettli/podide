@@ -15,8 +15,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/go-logr/logr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrl "sigs.k8s.io/controller-runtime/pkg/client/config"
+	kubeconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/guettli/podide/internal/gateway"
 	"github.com/guettli/podide/internal/version"
@@ -51,7 +53,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	restCfg, err := ctrl.GetConfig()
+	ctrllog.SetLogger(logr.FromSlogHandler(slog.Default().Handler()))
+	restCfg, err := kubeconfig.GetConfig()
 	if err != nil {
 		return err
 	}
@@ -71,7 +74,9 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	srv := &http.Server{Addr: *listen, Handler: g, ReadHeaderTimeout: 10 * time.Second}
+	// No ReadTimeout/WriteTimeout: tunnels are long-lived hijacked
+	// connections; the WebSocket ping bounds dead ones.
+	srv := &http.Server{Addr: *listen, Handler: g, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	slog.Info("podide-gateway listening", "addr", *listen, "namespace", *namespace, "version", version.Version)
@@ -80,9 +85,9 @@ func run() error {
 		return err
 	case <-ctx.Done():
 	}
-	// Open tunnels are hijacked connections: Shutdown does not wait for
-	// them, they end with the process.
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return srv.Shutdown(sctx)
+	err = srv.Shutdown(sctx)
+	g.Shutdown()
+	return err
 }

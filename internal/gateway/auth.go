@@ -62,12 +62,18 @@ func LoadStaticTokens(path string) (*StaticTokens, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		hash, owner, ok := strings.Cut(line, " ")
-		owner = strings.TrimSpace(owner)
-		if b, err := hex.DecodeString(hash); !ok || err != nil || len(b) != sha256.Size || owner == "" {
+		f := strings.Fields(line)
+		if len(f) != 2 {
 			return nil, fmt.Errorf("%s:%d: want \"<sha256-hex> <owner>\"", path, n)
 		}
-		t.owners[strings.ToLower(hash)] = owner
+		hash, owner := strings.ToLower(f[0]), f[1]
+		if b, err := hex.DecodeString(hash); err != nil || len(b) != sha256.Size {
+			return nil, fmt.Errorf("%s:%d: %q is not a hex SHA-256", path, n, f[0])
+		}
+		if _, dup := t.owners[hash]; dup {
+			return nil, fmt.Errorf("%s:%d: duplicate token hash", path, n)
+		}
+		t.owners[hash] = owner
 	}
 	return t, sc.Err()
 }

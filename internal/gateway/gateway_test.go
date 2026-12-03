@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -25,6 +26,9 @@ import (
 type fakeWorkspaces map[string]*workspace.Workspace
 
 func (f fakeWorkspaces) Get(_ context.Context, name string) (*workspace.Workspace, error) {
+	if name == "api-error" {
+		return nil, errors.New("etcd is down")
+	}
 	if w, ok := f[name]; ok {
 		return w, nil
 	}
@@ -190,6 +194,9 @@ func TestConnectSSHRefusals(t *testing.T) {
 		"ws-1":     {Name: "ws-1", Owner: "alice", Ready: true, PodIP: "10.0.0.5"},
 		"starting": {Name: "starting", Owner: "alice", Reason: "PodPending"},
 		"orphan":   {Name: "orphan", Ready: true, PodIP: "10.0.0.5"},
+		"loopback": {Name: "loopback", Owner: "alice", Ready: true, PodIP: "127.0.0.1"},
+		"garbage":  {Name: "garbage", Owner: "alice", Ready: true, PodIP: "not-an-ip"},
+		"down":     {Name: "down", Owner: "alice", Ready: true, PodIP: "10.0.0.9"},
 	}, "127.0.0.1:1")
 	for _, tc := range []struct {
 		name, path, token string
@@ -201,10 +208,14 @@ func TestConnectSSHRefusals(t *testing.T) {
 		{"bad token", "/api/v1/workspaces/ws-1/ssh", "nope", true, http.StatusUnauthorized, "unauthenticated"},
 		{"no upgrade", "/api/v1/workspaces/ws-1/ssh", "alice-token", false, http.StatusBadRequest, ""},
 		{"missing", "/api/v1/workspaces/nope/ssh", "alice-token", true, http.StatusNotFound, "workspace-not-found"},
-		{"other owner", "/api/v1/workspaces/ws-1/ssh", "bob-token", true, http.StatusForbidden, "forbidden"},
-		{"other owner, not ready", "/api/v1/workspaces/starting/ssh", "bob-token", true, http.StatusForbidden, "forbidden"},
-		{"no owner", "/api/v1/workspaces/orphan/ssh", "alice-token", true, http.StatusForbidden, "forbidden"},
+		{"other owner", "/api/v1/workspaces/ws-1/ssh", "bob-token", true, http.StatusNotFound, "workspace-not-found"},
+		{"other owner, not ready", "/api/v1/workspaces/starting/ssh", "bob-token", true, http.StatusNotFound, "workspace-not-found"},
+		{"no owner", "/api/v1/workspaces/orphan/ssh", "alice-token", true, http.StatusNotFound, "workspace-not-found"},
 		{"starting", "/api/v1/workspaces/starting/ssh", "alice-token", true, http.StatusConflict, "workspace-starting"},
+		{"api error", "/api/v1/workspaces/api-error/ssh", "alice-token", true, http.StatusBadGateway, "backend-error"},
+		{"loopback ip", "/api/v1/workspaces/loopback/ssh", "alice-token", true, http.StatusBadGateway, "backend-error"},
+		{"garbage ip", "/api/v1/workspaces/garbage/ssh", "alice-token", true, http.StatusBadGateway, "backend-error"},
+		{"sshd down", "/api/v1/workspaces/down/ssh", "alice-token", true, http.StatusBadGateway, "sshd-unreachable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req, _ := http.NewRequest(http.MethodGet, srv.URL+tc.path, nil)
@@ -229,11 +240,85 @@ func TestConnectSSHRefusals(t *testing.T) {
 }
 
 func TestLoadStaticTokensRejectsBadLines(t *testing.T) {
+	h := HashToken("x")
+	for name, content := range map[string]string{
+		"not a hash": "# comment\n\nnot-a-hash alice\n",
+		"no owner":   h + "\n",
+		"extra":      h + " alice bob\n",
+		"duplicate":  h + " alice\n" + h + " bob\n",
+	} {
+		path := filepath.Join(t.TempDir(), "tokens")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadStaticTokens(path); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
 	path := filepath.Join(t.TempDir(), "tokens")
-	if err := os.WriteFile(path, []byte("# comment\n\nnot-a-hash alice\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(h+"\talice\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadStaticTokens(path); err == nil || !strings.Contains(err.Error(), ":3:") {
+	if _, err := LoadStaticTokens(path); err != nil {
+		t.Errorf("tab separator: %v", err)
+	}
+}
+
+func TestConnectSSHRefusesCrossOrigin(t *testing.T) {
+	srv := newTestGateway(t, fakeWorkspaces{
+		"ws-1": {Name: "ws-1", Owner: "alice", Ready: true, PodIP: "10.0.0.5"},
+	}, startSSHServer(t))
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/workspaces/ws-1/ssh", nil)
+	req.Header.Set("Authorization", "Bearer alice-token")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	req.Header.Set("Origin", "https://evil.example.com")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", resp.StatusCode)
+	}
+}
+
+// TestShutdownClosesTunnels checks that clients learn why the tunnel ended.
+func TestShutdownClosesTunnels(t *testing.T) {
+	sshd := startSSHServer(t)
+	g := New(Config{
+		Auth:       writeTokens(t, HashToken("alice-token")+" alice"),
+		Workspaces: fakeWorkspaces{"ws-1": {Name: "ws-1", Owner: "alice", Ready: true, PodIP: "10.0.0.5"}},
+		Dial: func(ctx context.Context, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", sshd)
+		},
+	})
+	srv := httptest.NewServer(g)
+	defer srv.Close()
+	inR, inW := io.Pipe()
+	defer func() { _ = inW.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Proxy(ctx, inR, io.Discard, "ws-1", client.ProxyOptions{Server: srv.URL, TokenFile: tokenFile(t, "alice-token")})
+	}()
+	// Wait until the tunnel is registered.
+	for range 200 {
+		g.mu.Lock()
+		n := len(g.tunnels)
+		g.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	g.Shutdown()
+	err := <-done
+	if err == nil || !strings.Contains(err.Error(), "(1013): gateway restarting, reconnect") {
 		t.Fatalf("err = %v", err)
 	}
 }
