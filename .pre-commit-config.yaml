@@ -1,0 +1,41 @@
+# Run by prek (https://github.com/j178/prek), locally as a git hook
+# (`mise run setup`) and in CI (`mise run check`).
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=512]
+      - id: check-executables-have-shebangs
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: local
+    hooks:
+      - id: gofmt
+        name: gofmt
+        entry: gofmt -l -w
+        language: system
+        types: [go]
+      - id: go-mod-tidy
+        name: go mod tidy
+        entry: go mod tidy -diff
+        language: system
+        files: ^go\.(mod|sum)$|\.go$
+        pass_filenames: false
+      - id: golangci-lint
+        name: golangci-lint
+        entry: golangci-lint run ./...
+        language: system
+        types: [go]
+        pass_filenames: false
+      - id: go-test
+        name: go test
+        # Strip the GIT_* variables git exports to hooks, so tests that run
+        # git work on their temp repos, not on this one.
+        entry: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE go test -race ./...
+        language: system
+        types: [go]
+        pass_filenames: false

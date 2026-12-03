@@ -1,0 +1,14 @@
+# Dev and CI toolchain. CI runs the same `prek run --all-files` as a local
+# commit hook, with the tools pinned here (jdx/mise-action installs them).
+[tools]
+go = "1.26"
+"aqua:golangci/golangci-lint" = "2.15.0"
+"aqua:j178/prek" = "0.6.0"
+
+[tasks.setup]
+description = "Install the git hook"
+run = "prek install"
+
+[tasks.check]
+description = "Run every check CI runs"
+run = "prek run --all-files"
