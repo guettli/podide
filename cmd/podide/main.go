@@ -21,7 +21,7 @@ func newRootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newSSHProxyCmd(), newConfigSSHCmd())
+	root.AddCommand(newLoginCmd(), newSSHProxyCmd(), newConfigSSHCmd())
 	root.AddCommand(&cobra.Command{
 		Use:   "version",
 		Short: "Print the version",

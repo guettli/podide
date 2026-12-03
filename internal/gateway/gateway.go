@@ -43,6 +43,9 @@ type Config struct {
 	// PingInterval and PingTimeout bound how long a vanished client keeps a
 	// tunnel open; 0 means 30 s each.
 	PingInterval, PingTimeout time.Duration
+	// Login enables the browser login and `podide login`; nil disables
+	// them (tokens then come from elsewhere, e.g. a static token file).
+	Login *LoginConfig
 }
 
 // Gateway serves podide's HTTP API.
@@ -76,6 +79,9 @@ func New(cfg Config) *Gateway {
 		_, _ = io.WriteString(w, "ok\n")
 	})
 	g.mux.HandleFunc("GET /api/v1/workspaces/{name}/ssh", g.connectSSH)
+	if cfg.Login != nil {
+		newWeb(*cfg.Login).register(g.mux)
+	}
 	return g
 }
 

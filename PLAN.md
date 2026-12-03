@@ -100,7 +100,10 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
   Dex), …
 - The owner of a workspace is the pair (issuer, subject).
 - The CLI gets its token through a device login approved in the browser; it
-  works over ssh, too.
+  works over ssh, too. Pending device logins live in the gateway's memory,
+  so the gateway runs as a single replica until they move to the cluster.
+- API tokens are Secrets named after the token's hash (`get` only, no
+  `list`); the browser session is an HMAC-signed cookie.
 
 ### 3.4 Network and RBAC
 

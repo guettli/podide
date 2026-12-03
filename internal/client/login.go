@@ -1,0 +1,142 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"time"
+)
+
+// LoginOptions configure Login.
+type LoginOptions struct {
+	Server    string
+	TokenFile string // "" means TokenFile(Server)
+	Client    string // shown on the approval page; "" means the host name
+	HTTP      *http.Client
+	Sleep     func(time.Duration) // nil means time.Sleep
+}
+
+// LoginResult is what Login stored.
+type LoginResult struct {
+	TokenFile string
+	Name      string // the identity the token belongs to, for display
+}
+
+type loginStart struct {
+	DeviceCode              string `json:"deviceCode"`
+	UserCode                string `json:"userCode"`
+	VerificationURL         string `json:"verificationUrl"`
+	VerificationURLComplete string `json:"verificationUrlComplete"`
+	ExpiresIn               int    `json:"expiresIn"`
+	Interval                int    `json:"interval"`
+}
+
+type loginPoll struct {
+	Status string `json:"status"`
+	Token  string `json:"token"`
+	Name   string `json:"name"`
+}
+
+// Login runs the device login: it shows a code, waits until the user
+// approves it in the browser, and writes the token the gateway issues.
+// Nothing needs a local browser, so it works over ssh, too.
+func Login(ctx context.Context, out io.Writer, opts LoginOptions) (*LoginResult, error) {
+	u, err := ParseServer(opts.Server)
+	if err != nil {
+		return nil, err
+	}
+	tokenFile := opts.TokenFile
+	if tokenFile == "" {
+		if tokenFile, err = TokenFile(u); err != nil {
+			return nil, err
+		}
+	}
+	hc := opts.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 30 * time.Second, CheckRedirect: noRedirects.CheckRedirect}
+	}
+	sleep := opts.Sleep
+	if sleep == nil {
+		sleep = time.Sleep
+	}
+	clientName := opts.Client
+	if clientName == "" {
+		clientName, _ = os.Hostname()
+	}
+
+	var start loginStart
+	if err := postJSON(ctx, hc, u.String()+"/api/v1/cli-login/start", map[string]string{"client": clientName}, &start); err != nil {
+		return nil, fmt.Errorf("start login: %w", err)
+	}
+	_, _ = fmt.Fprintf(out, "Open %s\nand enter the code: %s\n\n(or open %s)\n\nWaiting for approval...\n",
+		printable(start.VerificationURL), printable(start.UserCode), printable(start.VerificationURLComplete))
+
+	interval := time.Duration(start.Interval) * time.Second
+	if interval < time.Second {
+		interval = 2 * time.Second
+	}
+	deadline := time.Now().Add(time.Duration(start.ExpiresIn)*time.Second + interval)
+	var poll loginPoll
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := postJSON(ctx, hc, u.String()+"/api/v1/cli-login/poll", map[string]string{"deviceCode": start.DeviceCode}, &poll); err != nil {
+			return nil, fmt.Errorf("poll login: %w", err)
+		}
+		if poll.Status != "pending" {
+			break
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("login expired; run podide login again")
+		}
+		sleep(interval)
+	}
+	switch poll.Status {
+	case "approved":
+	case "denied":
+		return nil, errors.New("login denied in the browser")
+	default:
+		return nil, errors.New("login expired; run podide login again")
+	}
+	if poll.Token == "" {
+		return nil, errors.New("the gateway approved the login but sent no token")
+	}
+	if err := WriteToken(tokenFile, poll.Token); err != nil {
+		return nil, err
+	}
+	return &LoginResult{TokenFile: tokenFile, Name: printable(poll.Name)}, nil
+}
+
+func postJSON(ctx context.Context, hc *http.Client, u string, body, out any) error {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode/100 != 2 {
+		var e struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(data, &e) == nil && e.Error != "" {
+			return fmt.Errorf("%s (%d)", printable(e.Error), resp.StatusCode)
+		}
+		return fmt.Errorf("%s: %s", u, printable(resp.Status))
+	}
+	return json.Unmarshal(data, out)
+}
