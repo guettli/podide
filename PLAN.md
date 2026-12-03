@@ -51,15 +51,15 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
 | **podide-gateway** (Go) | HTTPS API, OIDC login, device login for the CLI, API tokens with scope `ssh`, SSH CA, WebSocket→TCP relay to the pod, workspace management, idle detection | `internal/webui/apiv1_ssh.go`, `apiv1_workspaces.go`, `workspace_idle.go`, `internal/k8s/workspace_claims.go`, `workspace_suspend.go`, `workspace_ssh.go` |
 | **podide CLI** (Go) | `login`, `ssh-proxy`, `config-ssh` (writes `~/.ssh/podide/config` plus one `Include` line in `~/.ssh/config`) | `internal/devclient` |
 | **sshd feature** | Devcontainer feature `ghcr.io/guettli/podide/sshd`: rootless OpenSSH on 2222, uid 1000, no `tty` group, trusts the podide CA | `internal/devcontainersshd`, `contrib/devcontainer-feature` |
-| **VS Code extension** `guettli.podide` | Depends on Remote-SSH. Handles `vscode://guettli.podide/open?…`, downloads the CLI from the gateway, runs the login, writes the ssh config, opens `vscode-remote://ssh-remote+…` | new |
+| **VS Code extension** `podide.podide` | Depends on Remote-SSH. Handles `vscode://podide.podide/open?…`, downloads the CLI from the gateway, runs the login, writes the ssh config, opens `vscode-remote://ssh-remote+…` | new |
 | **Minimal web pages** (served by the gateway) | Login, device-login approval, workspace list with "Open in VS Code" | new |
 
 ## 3. Design decisions
 
 ### 3.1 State lives in Kubernetes objects
 
-- A workspace is a `SandboxClaim` annotated `podide.dev/owner=<issuer>#<sub>`.
-- Templates offered to users carry the label `podide.dev/enabled=true`.
+- A workspace is a `SandboxClaim` annotated `podide.sharedinbox.de/owner=<issuer>#<sub>`.
+- Templates offered to users carry the label `podide.sharedinbox.de/enabled=true`.
 - API tokens are stored hashed (Secret first, maybe a CRD later).
 - No database; everything fits GitOps. Revisit only if token volume demands it.
 
@@ -107,10 +107,11 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
 
 ### P0 – Preparation
 
-- Comment on kubernetes-sigs/agent-sandbox#2058 (desktop VS Code access) once
-  there is something to try; ask whether a link from the docs is welcome.
-- Reserve the VS Code Marketplace publisher and the Open VSX namespace; pick a
-  domain for the `podide.dev/…` labels and annotations.
+- Reserve the VS Code Marketplace publisher and the Open VSX namespace
+  `podide` (extension ID `podide.podide`).
+- Labels and annotations use the prefix `podide.sharedinbox.de/`.
+- Upstream (kubernetes-sigs/agent-sandbox#2058) comes later, once podide is
+  usable (after P2).
 
 ### P1 – MVP
 
