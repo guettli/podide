@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v5
       # The sshd feature's test runs the real OpenSSH sshd.
       - name: openssh-server
-        run: sudo apt-get install -y --no-install-recommends openssh-server
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openssh-server
       - uses: jdx/mise-action@v3
       - uses: actions/cache@v6
         with:

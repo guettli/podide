@@ -12,6 +12,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,33 +46,31 @@ func certSigner(t *testing.T, ca *sshca.CA, owner string) ssh.Signer {
 	return cs
 }
 
-func TestPodideSSHD(t *testing.T) {
-	if _, err := os.Stat("/usr/sbin/sshd"); err != nil {
-		t.Skip("no /usr/sbin/sshd")
+// needSSHD skips without OpenSSH, except in CI, which installs it: there a
+// silently skipped test would hide a broken launcher.
+func needSSHD(t *testing.T) {
+	t.Helper()
+	_, errSSHD := os.Stat("/usr/sbin/sshd")
+	_, errKeygen := exec.LookPath("ssh-keygen")
+	if errSSHD == nil && errKeygen == nil {
+		return
 	}
-	if _, err := exec.LookPath("ssh-keygen"); err != nil {
-		t.Skip("no ssh-keygen")
+	if os.Getenv("CI") != "" {
+		t.Fatal("CI must install openssh-server for this test")
 	}
-	me, err := user.Current()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, caPriv, _ := ed25519.GenerateKey(rand.Reader)
-	caSigner, _ := ssh.NewSignerFromKey(caPriv)
-	ca := sshca.New(caSigner)
+	t.Skip("no /usr/sbin/sshd or ssh-keygen")
+}
 
-	home := t.TempDir()
+// startLauncher runs podide-sshd with env added and returns its address.
+func startLauncher(t *testing.T, env ...string) string {
+	t.Helper()
 	port := freePort(t)
 	cmd := exec.Command(filepath.Join("src", "sshd", "podide-sshd"))
-	cmd.Env = append(os.Environ(),
-		"HOME="+home,
-		"PODIDE_SSHD_PORT="+strconv.Itoa(port),
-		"PODIDE_SSH_USER_CA="+ca.PublicKey(),
-		"PODIDE_SSH_PRINCIPALS="+sshca.OwnerPrincipal("alice"),
+	cmd.Env = append(os.Environ(), append([]string{
+		"HOME=" + t.TempDir(),
+		"PODIDE_SSHD_PORT=" + strconv.Itoa(port),
 		"PODIDE_SSHD_USER_FILE=/nonexistent",
-		"PODIDE_TEST_SHOULD_NOT_LEAK=1",
-		"WORKSPACE_VAR=visible",
-	)
+	}, env...)...)
 	var logs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &logs, &logs
 	if err := cmd.Start(); err != nil {
@@ -84,21 +83,66 @@ func TestPodideSSHD(t *testing.T) {
 			t.Logf("sshd log:\n%s", logs.String())
 		}
 	})
-
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	dial := func(signer ssh.Signer) (*ssh.Client, error) {
-		return ssh.Dial("tcp", addr, &ssh.ClientConfig{
-			User: me.Username, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
-			HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second,
-		})
-	}
-	var c *ssh.Client
 	for range 100 {
-		if c, err = dial(certSigner(t, ca, "alice")); err == nil {
-			break
+		if c, err := net.Dial("tcp", addr); err == nil {
+			_ = c.Close()
+			return addr
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	t.Fatalf("sshd did not start:\n%s", logs.String())
+	return ""
+}
+
+func dialAs(t *testing.T, addr string, signer ssh.Signer) (*ssh.Client, error) {
+	t.Helper()
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ssh.Dial("tcp", addr, &ssh.ClientConfig{
+		User: me.Username, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second,
+	})
+}
+
+// refused asserts that signer cannot log in: an authentication failure,
+// not some other error such as a dead sshd.
+func refused(t *testing.T, addr string, signer ssh.Signer, what string) {
+	t.Helper()
+	c, err := dialAs(t, addr, signer)
+	if err == nil {
+		_ = c.Close()
+		t.Errorf("%s logged in", what)
+		return
+	}
+	if !strings.Contains(err.Error(), "unable to authenticate") {
+		t.Errorf("%s: %v, want an authentication failure", what, err)
+	}
+}
+
+func newCA() *sshca.CA {
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	s, _ := ssh.NewSignerFromKey(priv)
+	return sshca.New(s)
+}
+
+func TestPodideSSHD(t *testing.T) {
+	needSSHD(t)
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := newCA()
+	addr := startLauncher(t,
+		"PODIDE_SSH_USER_CA="+ca.PublicKey(),
+		"PODIDE_SSH_PRINCIPALS="+sshca.OwnerPrincipal("alice"),
+		"PODIDE_TEST_SHOULD_NOT_LEAK=1",
+		"WORKSPACE_VAR=visible",
+		"SSH_AUTH_SOCK=/stale/agent",
+	)
+	c, err := dialAs(t, addr, certSigner(t, ca, "alice"))
 	if err != nil {
 		t.Fatalf("alice cannot log in: %v", err)
 	}
@@ -109,31 +153,50 @@ func TestPodideSSHD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := sess.Output("echo $WORKSPACE_VAR:$PODIDE_TEST_SHOULD_NOT_LEAK")
+	out, err := sess.Output("echo $WORKSPACE_VAR:$PODIDE_TEST_SHOULD_NOT_LEAK:$SSH_AUTH_SOCK")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(out) != "visible:\n" {
+	if string(out) != "visible::\n" {
 		t.Errorf("session environment: %q", out)
 	}
 	_ = c.Close()
 
-	// Bob's certificate (another principal) and a plain key are refused.
-	if c, err := dial(certSigner(t, ca, "bob")); err == nil {
-		_ = c.Close()
-		t.Error("bob's certificate logged in")
-	}
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	plain, _ := ssh.NewSignerFromKey(priv)
-	if c, err := dial(plain); err == nil {
-		_ = c.Close()
-		t.Error("a plain key logged in")
+	refused(t, addr, certSigner(t, ca, "bob"), "bob's certificate")
+	refused(t, addr, plain, "a plain key")
+	refused(t, addr, certSigner(t, newCA(), "alice"), "a certificate from another CA")
+	// sshd is still there for alice.
+	c, err = dialAs(t, addr, certSigner(t, ca, "alice"))
+	if err != nil {
+		t.Fatalf("alice again: %v", err)
 	}
-	// A certificate from another CA is refused.
-	_, otherPriv, _ := ed25519.GenerateKey(rand.Reader)
-	otherSigner, _ := ssh.NewSignerFromKey(otherPriv)
-	if c, err := dial(certSigner(t, sshca.New(otherSigner), "alice")); err == nil {
+	_ = c.Close()
+}
+
+// TestPodideSSHDWithoutPrincipals: no principals, nobody gets in.
+func TestPodideSSHDWithoutPrincipals(t *testing.T) {
+	needSSHD(t)
+	ca := newCA()
+	addr := startLauncher(t, "PODIDE_SSH_USER_CA="+ca.PublicKey(), "PODIDE_SSH_PRINCIPALS=")
+	refused(t, addr, certSigner(t, ca, "alice"), "alice without principals")
+}
+
+// TestPodideSSHDPrincipalList: several principals, separated by spaces,
+// tabs or newlines; junk entries are dropped.
+func TestPodideSSHDPrincipalList(t *testing.T) {
+	needSSHD(t)
+	ca := newCA()
+	addr := startLauncher(t, "PODIDE_SSH_USER_CA="+ca.PublicKey(),
+		"PODIDE_SSH_PRINCIPALS="+sshca.OwnerPrincipal("alice")+"\t"+`command="x"`+"\n"+sshca.OwnerPrincipal("bob"))
+	for _, who := range []string{"alice", "bob"} {
+		c, err := dialAs(t, addr, certSigner(t, ca, who))
+		if err != nil {
+			t.Errorf("%s: %v", who, err)
+			continue
+		}
 		_ = c.Close()
-		t.Error("a certificate from another CA logged in")
 	}
+	refused(t, addr, certSigner(t, ca, "carol"), "carol")
 }

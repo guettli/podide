@@ -28,8 +28,27 @@ port="${PODIDE_SSHD_PORT:-2222}"
 dir="${PODIDE_SSHD_DIR:-$HOME/.podide-sshd}"
 sshd="${PODIDE_SSHD_BIN:-/usr/sbin/sshd}"
 if [ ! -x "$sshd" ]; then
-	sshd="$(command -v sshd)"
+	sshd="$(command -v sshd || true)"
 fi
+if [ -z "$sshd" ]; then
+	echo "podide-sshd: sshd not found (install openssh-server or set \$PODIDE_SSHD_BIN)" >&2
+	exit 1
+fi
+case "$port" in
+'' | *[!0-9]*)
+	echo "podide-sshd: PODIDE_SSHD_PORT must be a number, got '$port'" >&2
+	exit 1
+	;;
+esac
+# The paths go into sshd_config, quoted; keep characters out that quoting
+# or sshd's %-tokens would not survive.
+case "$dir" in
+*'"'* | *%* | *"
+"*)
+	echo "podide-sshd: PODIDE_SSHD_DIR must not contain a double quote, % or a newline: $dir" >&2
+	exit 1
+	;;
+esac
 mkdir -p "$dir"
 chmod 700 "$dir" 2>/dev/null || true
 
@@ -49,7 +68,7 @@ else
 fi
 
 principals="$dir/principals"
-printf '%s\n' "${PODIDE_SSH_PRINCIPALS:-}" | tr ' ' '\n' | grep -E '^[A-Za-z0-9._@-]+$' >"$principals" || true
+printf '%s\n' "${PODIDE_SSH_PRINCIPALS:-}" | awk '{ for (i = 1; i <= NF; i++) print $i }' | grep -E '^[A-Za-z0-9._@-]+$' >"$principals" || true
 if [ ! -s "$principals" ]; then
 	echo "podide-sshd: \$PODIDE_SSH_PRINCIPALS is empty: nobody can log in" >&2
 fi
@@ -72,14 +91,14 @@ esac
 config="$dir/sshd_config"
 cat >"$config" <<CONFIG
 Port $port
-HostKey $key
+HostKey "$key"
 PidFile none
 PubkeyAuthentication yes
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 AuthorizedKeysFile none
-TrustedUserCAKeys $ca
-AuthorizedPrincipalsFile $principals
+TrustedUserCAKeys "$ca"
+AuthorizedPrincipalsFile "$principals"
 StrictModes no
 AllowTcpForwarding yes
 X11Forwarding no
@@ -88,13 +107,20 @@ Subsystem sftp internal-sftp
 VersionAddendum podide-user=$user
 CONFIG
 
+if ! errors=$("$sshd" -t -f "$config" 2>&1); then
+	echo "podide-sshd: sshd rejects the generated config: $errors" >&2
+	exit 1
+fi
+
 # One SetEnv line with every variable sshd_config can carry in double
 # quotes: values with a newline, a double quote or a backslash are left
-# out, as are per-process variables and podide's own.
+# out, as are per-process and per-session variables (SetEnv would override
+# what sshd sets for each session, e.g. a forwarded agent's SSH_AUTH_SOCK)
+# and podide's own.
 setenv=$(awk 'BEGIN {
 	for (name in ENVIRON) {
 		if (name !~ /^[A-Za-z_][A-Za-z0-9_]*$/) continue
-		if (name ~ /^(HOSTNAME|PWD|OLDPWD|SHLVL|_|TERM|AWKPATH|AWKLIBPATH|PODIDE_.*)$/) continue
+		if (name ~ /^(HOSTNAME|PWD|OLDPWD|SHLVL|_|TERM|AWKPATH|AWKLIBPATH|HOME|USER|LOGNAME|MAIL|SHELL|DISPLAY|SSH_.*|VSCODE_.*|PODIDE_.*)$/) continue
 		value = ENVIRON[name]
 		if (value ~ /[\n"\\]/) continue
 		printf " \"%s=%s\"", name, value

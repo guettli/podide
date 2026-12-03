@@ -1,4 +1,4 @@
-# podide sshd (devcontainer feature)
+## Notes
 
 OpenSSH server for [podide](https://github.com/guettli/podide) workspaces. It
 runs as the workspace user on port 2222 and accepts only SSH certificates

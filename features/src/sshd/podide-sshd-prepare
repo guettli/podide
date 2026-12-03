@@ -3,14 +3,17 @@
 # before podide-sshd starts as the workspace user ($TARGET_USER), e.g. as
 # envbuilder's setup script (ENVBUILDER_SETUP_SCRIPT). Idempotent.
 #
-#   - Unlock the user's account for key login: sshd (without PAM) refuses an
-#     account whose password field starts with "!", which useradd leaves;
-#     "*" still allows no password login.
+#   - Unlock the user's account for key login: an sshd that can read
+#     /etc/shadow (without PAM) refuses an account whose password field
+#     starts with "!", which useradd leaves; "*" still allows no password
+#     login.
 #   - Remove the "tty" group: an unprivileged sshd hands the pty to that group
 #     and fails with chown(/dev/pts/N, uid, 5): Operation not permitted;
 #     without it OpenSSH uses the user's own group.
 #   - Create /run/sshd, which sshd needs when it does run as root.
 set -eu
+# The temporary copies of /etc/shadow and /etc/gshadow stay private.
+umask 077
 
 user="${TARGET_USER:-}"
 if [ -n "$user" ] && [ "$user" != root ] && [ -f /etc/shadow ]; then
@@ -21,7 +24,7 @@ fi
 
 for f in /etc/group /etc/gshadow; do
 	if [ -f "$f" ] && grep -q '^tty:' "$f"; then
-		grep -v '^tty:' "$f" >"$f.podide" || true
+		grep -v '^tty:' "$f" >"$f.podide"
 		cat "$f.podide" >"$f"
 		rm -f "$f.podide"
 	fi

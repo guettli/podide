@@ -12,7 +12,7 @@
 set -eu
 
 installed=
-if [ ! -x /usr/sbin/sshd ] && ! command -v sshd >/dev/null 2>&1; then
+if { [ ! -x /usr/sbin/sshd ] && ! command -v sshd >/dev/null 2>&1; } || ! command -v ssh-keygen >/dev/null 2>&1; then
 	installed=1
 	if command -v apt-get >/dev/null 2>&1; then
 		export DEBIAN_FRONTEND=noninteractive
