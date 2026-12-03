@@ -1,0 +1,14 @@
+# podide-gateway. Apply with your own overlay that sets the image tag, the
+# gateway's arguments (OIDC, external URL) and an Ingress; see README.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespaces.yaml
+  - serviceaccount.yaml
+  - rbac.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml
+images:
+  - name: ghcr.io/guettli/podide-gateway
+    newTag: latest

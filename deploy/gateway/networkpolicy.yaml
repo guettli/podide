@@ -1,0 +1,24 @@
+# Lets the gateway reach workspace pods on port 2222. With nothing else
+# selecting the pods, this is the only way in. agent-sandbox's managed
+# template policy (the default) adds its own router; NetworkPolicies add
+# up. Either way, sshd accepts only podide certificates. Port forwards for
+# previews go through SSH. Needs a CNI that enforces NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workspaces-from-gateway-only
+  namespace: podide-workspaces
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: podide
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: podide-gateway
+      ports:
+        - port: 2222
+          protocol: TCP

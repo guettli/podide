@@ -1,0 +1,59 @@
+# Token Secrets, in the gateway's own namespace: create and look up by name;
+# list and delete for the hourly cleanup of expired tokens.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: podide-gateway-tokens
+  namespace: podide
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: podide-gateway-tokens
+  namespace: podide
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: podide-gateway-tokens
+subjects:
+  - kind: ServiceAccount
+    name: podide-gateway
+    namespace: podide
+---
+# Workspaces: the gateway creates, reads, lists and deletes SandboxClaims
+# and reads the offered environments. It never touches Pods: the claim's
+# status carries the Pod IP. Only podide should write SandboxClaims here,
+# because the owner annotation decides who may connect.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: podide-gateway-workspaces
+  namespace: podide-workspaces
+rules:
+  - apiGroups: [extensions.agents.x-k8s.io]
+    resources: [sandboxclaims]
+    verbs: [get, list, create, delete]
+  - apiGroups: [extensions.agents.x-k8s.io]
+    resources: [sandboxwarmpools]
+    verbs: [get, list]
+  - apiGroups: [extensions.agents.x-k8s.io]
+    resources: [sandboxtemplates]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: podide-gateway-workspaces
+  namespace: podide-workspaces
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: podide-gateway-workspaces
+subjects:
+  - kind: ServiceAccount
+    name: podide-gateway
+    namespace: podide

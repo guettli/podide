@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: podide-gateway
+  namespace: podide
+  labels:
+    app.kubernetes.io/name: podide-gateway
+spec:
+  # One replica: pending device logins and the per-owner create lock live in
+  # the gateway's memory.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: podide-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: podide-gateway
+    spec:
+      serviceAccountName: podide-gateway
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: ghcr.io/guettli/podide-gateway
+          args:
+            - --workspace-namespace=podide-workspaces
+            - --token-namespace=podide
+            - --ssh-ca-key-file=/secrets/ssh-ca-key
+            - --session-key-file=/secrets/session-key
+            # Set these in your overlay:
+            # - --external-url=https://podide.example.com
+            # - --oidc-issuer=https://accounts.example.com
+            # - --oidc-client-id=podide
+            # - --oidc-client-secret-file=/secrets/oidc-client-secret
+            # - --allowed-email-domains=example.com
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: secrets
+              mountPath: /secrets
+              readOnly: true
+      volumes:
+        - name: secrets
+          secret:
+            # Create it yourself, see README.md.
+            secretName: podide-gateway
+            defaultMode: 0440

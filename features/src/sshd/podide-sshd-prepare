@@ -36,4 +36,6 @@ install -d -m 0755 /run/sshd
 # uid, and two passwd entries can share it.
 if [ -n "$user" ]; then
 	printf '%s\n' "$user" >/run/sshd/podide-user
+	# Readable for the workspace user despite the umask above.
+	chmod 0644 /run/sshd/podide-user
 fi

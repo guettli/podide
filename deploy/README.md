@@ -1,0 +1,89 @@
+# Deploying podide
+
+Prerequisites: a cluster with [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox)
+(core and extensions controllers), a CNI that enforces NetworkPolicy, an
+ingress that terminates TLS and passes WebSockets, and an OIDC provider.
+
+## 1. Gateway secrets
+
+```sh
+ssh-keygen -t ed25519 -N "" -C podide-ca -f ssh-ca-key   # the user CA
+head -c 32 /dev/urandom > session-key                    # signs cookies
+kubectl create namespace podide
+kubectl -n podide create secret generic podide-gateway \
+  --from-file=ssh-ca-key --from-file=session-key \
+  --from-literal=oidc-client-secret=...
+```
+
+Register `https://<your host>/auth/callback` as redirect URI with the OIDC
+provider. `ssh-keygen` also wrote `ssh-ca-key.pub`: the CA's public key that
+workspace images (or templates, via `PODIDE_SSH_USER_CA`) trust.
+
+## 2. Gateway
+
+`deploy/gateway` is a Kustomize base: namespaces `podide` (gateway, token
+Secrets) and `podide-workspaces`, least-privilege RBAC, the Deployment, a
+Service and the NetworkPolicy that lets the gateway reach workspaces on
+port 2222. Add an overlay with the image tag, the OIDC arguments and an
+Ingress. Do not set `namespace:` in the overlay: the base spans two
+namespaces whose names also appear in arguments, RoleBindings and the
+NetworkPolicy.
+
+```yaml
+# kustomization.yaml
+resources:
+  - https://github.com/guettli/podide//deploy/gateway?ref=v0.1.0
+images:
+  - name: ghcr.io/guettli/podide-gateway
+    newTag: 0.1.0
+patches:
+  - target: {kind: Deployment, name: podide-gateway}
+    patch: |
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --external-url=https://podide.example.com
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --oidc-issuer=https://accounts.example.com
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --oidc-client-id=podide
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --oidc-client-secret-file=/secrets/oidc-client-secret
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --allowed-email-domains=example.com
+```
+
+Route the host (Ingress or Gateway API HTTPRoute) to Service
+`podide-gateway` port 80; the proxy must pass WebSocket upgrades. SSH
+sessions are long-lived WebSockets; the gateway pings every 30 s, so a
+proxy idle timeout of 60 s or more is enough. The gateway takes the client
+address from X-Forwarded-For, one hop by default (the ingress). With an L7
+load balancer in front of an ingress that keeps its X-Forwarded-For, add
+`--forwarded-for-hops=2`.
+
+## 3. An environment
+
+`deploy/example-environment` is a SandboxTemplate and a SandboxWarmPool
+users can create workspaces from. Build the image from its
+`devcontainer.json` (it adds the [sshd feature](../features/src/sshd/NOTES.md)
+with the gateway's CA from `GET /api/v1/ssh/user-ca`), push it, and set it
+in `sandboxtemplate.yaml`.
+
+Workspaces are ephemeral: the example keeps the sshd host key and
+`/workspaces` in emptyDirs, which survive container restarts but not the
+pod. Keep work in git, or add `volumeClaimTemplates` to the template.
+The example's `vscode` user has passwordless sudo, so it is root in its
+container; isolate workspaces with a sandboxing runtime such as gVisor
+(`runtimeClassName`).
+
+## 4. Use it
+
+```sh
+podide login --server https://podide.example.com
+podide environments
+podide workspace create dev --environment debian
+ssh vscode@podide--dev
+```

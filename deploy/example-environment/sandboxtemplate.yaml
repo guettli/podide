@@ -1,0 +1,67 @@
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: debian
+spec:
+  # The gateway passes the owner's SSH principal as PODIDE_SSH_PRINCIPALS in
+  # the claim; agent-sandbox's default (Disallowed) would reject it.
+  envVarsInjectionPolicy: Allowed
+  # Managed (the default) keeps agent-sandbox's policy: ingress from its
+  # router, egress to the public internet only (VS Code downloads its
+  # server), and agent-sandbox sets public DNS (8.8.8.8, 1.1.1.1) on the
+  # pod. The namespace's workspaces-from-gateway-only policy (deploy/gateway)
+  # adds the gateway on port 2222; NetworkPolicies add up. Clusters that
+  # block public DNS or need a proxy must set networkPolicy here.
+  podTemplate:
+    spec:
+      # runtimeClassName: gvisor
+      containers:
+        - name: workspace
+          # Built from devcontainer.json next to this file, e.g. with
+          # devcontainer build --image-name ghcr.io/you/podide-debian.
+          image: ghcr.io/you/podide-debian:latest
+          # Root step first, then sshd as the workspace user.
+          command: [/bin/sh, -c]
+          args:
+            - >-
+              /usr/local/libexec/podide-sshd-prepare &&
+              exec setpriv --reuid=vscode --regid=vscode --init-groups
+              env HOME=/home/vscode USER=vscode /usr/local/bin/podide-sshd
+          env:
+            - name: TARGET_USER
+              value: vscode
+            # The host key and sshd config survive container restarts (an
+            # OOM kill), so clients do not see a changed host key.
+            - name: PODIDE_SSHD_DIR
+              value: /var/lib/podide/sshd
+            # Alternatively to the image's build option userCaKey, the CA can
+            # come from here (no image rebuild on rotation):
+            # - name: PODIDE_SSH_USER_CA
+            #   value: ssh-ed25519 AAAA... podide-ca
+          ports:
+            - name: ssh
+              containerPort: 2222
+          # Ready only once sshd listens: the gateway connects as soon as the
+          # claim reports the pod ready.
+          readinessProbe:
+            tcpSocket:
+              port: ssh
+            periodSeconds: 2
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/podide
+            - name: workspaces
+              mountPath: /workspaces
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 4Gi
+      # emptyDirs survive container restarts, not the pod: a workspace is
+      # ephemeral. Keep work in git, or add volumeClaimTemplates.
+      volumes:
+        - name: state
+          emptyDir: {}
+        - name: workspaces
+          emptyDir: {}

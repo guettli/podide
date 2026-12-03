@@ -1,0 +1,8 @@
+{
+  "image": "mcr.microsoft.com/devcontainers/base:debian",
+  "features": {
+    "ghcr.io/guettli/podide/sshd:0": {
+      "userCaKey": "REPLACE with: curl https://<gateway>/api/v1/ssh/user-ca"
+    }
+  }
+}
