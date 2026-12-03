@@ -109,7 +109,11 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
   HMAC-signed cookie.
 - Who may log in is explicit: verified e-mail addresses or domains, or
   `--allow-any-identity` for a private issuer. Tokens per owner and
-  pending device logins per client address are rate limited.
+  pending device logins per client address are rate limited; the client
+  address comes from X-Forwarded-For (`--forwarded-for-hops`, default 1
+  for an ingress).
+- The policy is checked at login: someone removed from it keeps a session
+  for up to 12 h and tokens until they expire or are deleted.
 
 ### 3.4 Network and RBAC
 

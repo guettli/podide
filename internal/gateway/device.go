@@ -18,6 +18,10 @@ const (
 	deviceTTL        = 10 * time.Minute
 	maxPending       = 10000 // backstop; the per-address limit bites first
 	maxPendingPerIP  = 10
+	// decidedGrace keeps a decided login for the CLI's next poll even when
+	// the decision came at the last moment; an approval still running
+	// after it is considered dead.
+	decidedGrace = time.Minute
 )
 
 var errTooManyLogins = errors.New("too many pending logins from this address; try again in a few minutes")
@@ -36,6 +40,7 @@ type deviceLogin struct {
 	userCode   string
 	client     string // as the terminal reported it: unverified
 	ip         string // where the start request came from
+	limitKey   string // ip, grouped for the per-address limit
 	created    time.Time
 	expires    time.Time
 	status     deviceStatus
@@ -63,26 +68,31 @@ func deviceKey(code string) string {
 func (dl *deviceLogins) removeLocked(k string, d *deviceLogin) {
 	delete(dl.byDevice, k)
 	delete(dl.byUser, d.userCode)
-	if dl.perIP[d.ip]--; dl.perIP[d.ip] <= 0 {
-		delete(dl.perIP, d.ip)
+	if dl.perIP[d.limitKey]--; dl.perIP[d.limitKey] <= 0 {
+		delete(dl.perIP, d.limitKey)
 	}
 }
 
 func (dl *deviceLogins) expireLocked() {
 	now := dl.now()
 	for k, d := range dl.byDevice {
-		// An approval in progress finishes even if the code just expired.
-		if !now.Before(d.expires) && d.status != deviceApproving {
+		deadline := d.expires
+		if d.status != devicePending {
+			// An approval in progress may finish, and a decision waits for
+			// the next poll, a little past the code's expiry.
+			deadline = deadline.Add(decidedGrace)
+		}
+		if !now.Before(deadline) {
 			dl.removeLocked(k, d)
 		}
 	}
 }
 
-func (dl *deviceLogins) start(client, ip string) (*deviceLogin, error) {
+func (dl *deviceLogins) start(client, ip, limitKey string) (*deviceLogin, error) {
 	dl.mu.Lock()
 	defer dl.mu.Unlock()
 	dl.expireLocked()
-	if len(dl.byDevice) >= maxPending || dl.perIP[ip] >= maxPendingPerIP {
+	if len(dl.byDevice) >= maxPending || dl.perIP[limitKey] >= maxPendingPerIP {
 		return nil, errTooManyLogins
 	}
 	var userCode string
@@ -93,10 +103,10 @@ func (dl *deviceLogins) start(client, ip string) (*deviceLogin, error) {
 		}
 	}
 	now := dl.now()
-	d := &deviceLogin{deviceCode: randomString(32), userCode: userCode, client: client, ip: ip, created: now, expires: now.Add(deviceTTL)}
+	d := &deviceLogin{deviceCode: randomString(32), userCode: userCode, client: client, ip: ip, limitKey: limitKey, created: now, expires: now.Add(deviceTTL)}
 	dl.byDevice[deviceKey(d.deviceCode)] = d
 	dl.byUser[userCode] = d
-	dl.perIP[ip]++
+	dl.perIP[limitKey]++
 	c := *d
 	return &c, nil
 }
@@ -139,13 +149,18 @@ func (dl *deviceLogins) release(code string) {
 	}
 }
 
-// approve completes a reserved login with its token.
-func (dl *deviceLogins) approve(code string, p Principal, token string) {
+// approve completes a reserved login with its token. It is false when
+// the login is gone (the approval outlived the grace period); the caller
+// then deletes the token nobody will fetch.
+func (dl *deviceLogins) approve(code string, p Principal, token string) bool {
 	dl.mu.Lock()
 	defer dl.mu.Unlock()
-	if d, ok := dl.byUser[code]; ok && d.status == deviceApproving {
-		d.status, d.p, d.token = deviceApproved, p, token
+	d, ok := dl.byUser[code]
+	if !ok || d.status != deviceApproving {
+		return false
 	}
+	d.status, d.p, d.token = deviceApproved, p, token
+	return true
 }
 
 // deny refuses a pending login; false when it is not pending.

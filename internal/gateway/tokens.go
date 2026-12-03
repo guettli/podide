@@ -36,6 +36,7 @@ func newToken() (string, error) {
 type TokenStore interface {
 	Create(ctx context.Context, p Principal, client string, ttl time.Duration) (string, error)
 	Lookup(ctx context.Context, token string) (Principal, error)
+	Delete(ctx context.Context, token string) error
 }
 
 // TokenAuth authenticates bearer tokens from a TokenStore.
@@ -118,6 +119,15 @@ func (s *SecretTokenStore) Create(ctx context.Context, p Principal, clientName s
 	return token, nil
 }
 
+// Delete implements TokenStore.
+func (s *SecretTokenStore) Delete(ctx context.Context, token string) error {
+	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: tokenSecretName(HashToken(token))}}
+	if err := s.Client.Delete(ctx, sec); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete token: %w", err)
+	}
+	return nil
+}
+
 // CollectExpired deletes the Secrets of expired tokens. It needs list and
 // delete on Secrets in the token namespace.
 func (s *SecretTokenStore) CollectExpired(ctx context.Context) (int, error) {
@@ -189,6 +199,14 @@ func (m *MemoryTokenStore) Create(_ context.Context, p Principal, _ string, ttl 
 	}
 	m.tokens[HashToken(token)] = memToken{p, time.Now().Add(ttl)}
 	return token, nil
+}
+
+// Delete implements TokenStore.
+func (m *MemoryTokenStore) Delete(_ context.Context, token string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.tokens, HashToken(token))
+	return nil
 }
 
 // Lookup implements TokenStore.

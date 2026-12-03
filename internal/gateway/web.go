@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -29,10 +31,12 @@ type LoginConfig struct {
 	// MaxApprovalsPerHour caps the tokens one owner creates per hour;
 	// 0 means 20.
 	MaxApprovalsPerHour int
-	// TrustForwardedFor takes the client address from the last
-	// X-Forwarded-For entry (set by the ingress) instead of the TCP peer.
-	TrustForwardedFor bool
-	Now               func() time.Time // nil means time.Now
+	// ForwardedForHops is how many proxies in front of the gateway append
+	// to X-Forwarded-For (an ingress: 1; a cloud load balancer plus an
+	// ingress: 2). The client address is the entry that many places from
+	// the end. 0 uses the TCP peer.
+	ForwardedForHops int
+	Now              func() time.Time // nil means time.Now
 }
 
 const (
@@ -182,11 +186,14 @@ func (wb *web) sameOrigin(r *http.Request) bool {
 // clientIP is where a request came from, for limits and for the approval
 // page.
 func (wb *web) clientIP(r *http.Request) string {
-	if wb.cfg.TrustForwardedFor {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			parts := strings.Split(xff, ",")
-			if ip := net.ParseIP(strings.TrimSpace(parts[len(parts)-1])); ip != nil {
-				return ip.String()
+	if n := wb.cfg.ForwardedForHops; n > 0 {
+		var parts []string
+		for _, h := range r.Header.Values("X-Forwarded-For") {
+			parts = append(parts, strings.Split(h, ",")...)
+		}
+		if len(parts) >= n {
+			if ip, err := netip.ParseAddr(strings.TrimSpace(parts[len(parts)-n])); err == nil {
+				return ip.Unmap().String()
 			}
 		}
 	}
@@ -195,6 +202,20 @@ func (wb *web) clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// limitKey groups addresses for rate limits: IPv6 by /64, the block one
+// host usually has.
+func limitKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil || !a.Is6() || a.Is4In6() {
+		return ip
+	}
+	p, err := a.Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return p.String()
 }
 
 func (wb *web) cliLoginPage(w http.ResponseWriter, r *http.Request) {
@@ -253,14 +274,22 @@ func (wb *web) approve(w http.ResponseWriter, r *http.Request, s session, code s
 		return
 	}
 	p := Principal{Owner: s.Owner, Name: s.Name}
-	token, err := wb.cfg.Tokens.Create(r.Context(), p, d.client, wb.cfg.TokenTTL)
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	token, err := wb.cfg.Tokens.Create(ctx, p, d.client, wb.cfg.TokenTTL)
 	if err != nil {
 		wb.devices.release(code)
 		slog.ErrorContext(r.Context(), "create token", "err", err)
 		wb.page(w, http.StatusInternalServerError, pageData{User: s.Name, Error: "Could not create the token; see the gateway log."})
 		return
 	}
-	wb.devices.approve(code, p, token)
+	if !wb.devices.approve(code, p, token) {
+		if err := wb.cfg.Tokens.Delete(context.WithoutCancel(r.Context()), token); err != nil {
+			slog.ErrorContext(r.Context(), "delete orphaned token", "err", err)
+		}
+		wb.page(w, http.StatusOK, pageData{User: s.Name, Error: "The code expired meanwhile. Run podide login again.", Retry: true})
+		return
+	}
 	slog.InfoContext(r.Context(), "cli login approved", "owner", s.Owner, "client", d.client, "ip", d.ip)
 	wb.page(w, http.StatusOK, pageData{User: s.Name, Message: "Approved. You can close this page; the terminal continues."})
 }
@@ -294,7 +323,8 @@ func (wb *web) cliLoginStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body", "")
 		return
 	}
-	d, err := wb.devices.start(cleanClient(req.Client), wb.clientIP(r))
+	ip := wb.clientIP(r)
+	d, err := wb.devices.start(cleanClient(req.Client), ip, limitKey(ip))
 	if err != nil {
 		writeError(w, http.StatusTooManyRequests, err.Error(), "")
 		return

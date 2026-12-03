@@ -252,7 +252,7 @@ func TestPagesForbidFraming(t *testing.T) {
 func TestPollHandsOutTokenOnce(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	dl := newDeviceLogins(func() time.Time { return now })
-	d, err := dl.start("laptop", "192.0.2.1")
+	d, err := dl.start("laptop", "192.0.2.1", "192.0.2.1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,9 @@ func TestPollHandsOutTokenOnce(t *testing.T) {
 	if got := dl.poll(d.deviceCode); got.Status != "pending" {
 		t.Fatalf("poll while approving = %+v", got)
 	}
-	dl.approve(d.userCode, Principal{Owner: "o"}, "tok")
+	if !dl.approve(d.userCode, Principal{Owner: "o"}, "tok") {
+		t.Fatal("approve failed")
+	}
 	if dl.deny(d.userCode) {
 		t.Fatal("denied after approval")
 	}
@@ -278,7 +280,7 @@ func TestPollHandsOutTokenOnce(t *testing.T) {
 	if got := dl.poll(d.deviceCode); got.Status != "expired" || got.Token != "" {
 		t.Fatalf("second poll = %+v", got)
 	}
-	d2, _ := dl.start("laptop", "192.0.2.1")
+	d2, _ := dl.start("laptop", "192.0.2.1", "192.0.2.1")
 	now = now.Add(deviceTTL)
 	if got := dl.poll(d2.deviceCode); got.Status != "expired" {
 		t.Fatalf("expired poll = %+v", got)
@@ -291,14 +293,14 @@ func TestPollHandsOutTokenOnce(t *testing.T) {
 func TestStartLimitPerAddress(t *testing.T) {
 	dl := newDeviceLogins(time.Now)
 	for i := range maxPendingPerIP {
-		if _, err := dl.start("c", "192.0.2.1"); err != nil {
+		if _, err := dl.start("c", "192.0.2.1", "192.0.2.1"); err != nil {
 			t.Fatalf("start %d: %v", i, err)
 		}
 	}
-	if _, err := dl.start("c", "192.0.2.1"); !errors.Is(err, errTooManyLogins) {
+	if _, err := dl.start("c", "192.0.2.1", "192.0.2.1"); !errors.Is(err, errTooManyLogins) {
 		t.Fatalf("over the limit: %v", err)
 	}
-	if _, err := dl.start("c", "192.0.2.2"); err != nil {
+	if _, err := dl.start("c", "192.0.2.2", "192.0.2.2"); err != nil {
 		t.Fatalf("another address is blocked: %v", err)
 	}
 }
@@ -365,5 +367,52 @@ func TestSecureCookiesBehindHTTPS(t *testing.T) {
 	wb := newWeb(LoginConfig{ExternalURL: ext, SessionKey: []byte("0123456789abcdef0123456789abcdef")})
 	if !wb.cookies.secure {
 		t.Fatal("cookies not Secure for an https external URL")
+	}
+}
+
+func TestApprovalAtExpiryReachesThePoll(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	dl := newDeviceLogins(func() time.Time { return now })
+	d, _ := dl.start("laptop", "192.0.2.1", "192.0.2.1")
+	if dl.reserve(d.userCode) == nil {
+		t.Fatal("reserve failed")
+	}
+	now = now.Add(deviceTTL + time.Second) // the IdP round trip took a while
+	if !dl.approve(d.userCode, Principal{Owner: "o"}, "tok") {
+		t.Fatal("approve failed")
+	}
+	if got := dl.poll(d.deviceCode); got.Status != "approved" {
+		t.Fatalf("poll = %+v", got)
+	}
+}
+
+func TestStuckApprovalIsDropped(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	dl := newDeviceLogins(func() time.Time { return now })
+	for range maxPendingPerIP {
+		d, _ := dl.start("c", "192.0.2.1", "192.0.2.1")
+		dl.reserve(d.userCode) // and never approved
+	}
+	now = now.Add(deviceTTL + decidedGrace)
+	if _, err := dl.start("c", "192.0.2.1", "192.0.2.1"); err != nil {
+		t.Fatalf("stuck approvals still hold the slots: %v", err)
+	}
+}
+
+func TestClientIP(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	r.RemoteAddr = "10.1.1.1:5555"
+	r.Header.Add("X-Forwarded-For", "203.0.113.9, 198.51.100.7")
+	for hops, want := range map[int]string{0: "10.1.1.1", 1: "198.51.100.7", 2: "203.0.113.9", 3: "10.1.1.1"} {
+		wb := &web{cfg: LoginConfig{ForwardedForHops: hops}}
+		if got := wb.clientIP(r); got != want {
+			t.Errorf("hops %d: %s, want %s", hops, got, want)
+		}
+	}
+	if got := limitKey("2001:db8:1:2:3:4:5:6"); got != "2001:db8:1:2::/64" {
+		t.Errorf("limitKey v6 = %s", got)
+	}
+	if got := limitKey("192.0.2.1"); got != "192.0.2.1" {
+		t.Errorf("limitKey v4 = %s", got)
 	}
 }

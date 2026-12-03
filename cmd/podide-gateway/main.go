@@ -38,9 +38,9 @@ type options struct {
 	listen, workspaceNamespace, tokenNamespace, tokensFile string
 	externalURL, issuer, clientID, clientSecretFile        string
 	sessionKeyFile, allowedEmails, allowedDomains          string
-	allowAny, trustForwardedFor                            bool
+	allowAny                                               bool
 	tokenTTL                                               time.Duration
-	sshPort                                                int
+	sshPort, forwardedForHops                              int
 }
 
 func run() error {
@@ -57,7 +57,7 @@ func run() error {
 	flag.StringVar(&o.allowedEmails, "allowed-emails", "", "comma-separated verified e-mail addresses that may log in")
 	flag.StringVar(&o.allowedDomains, "allowed-email-domains", "", "comma-separated domains of verified e-mail addresses that may log in")
 	flag.BoolVar(&o.allowAny, "allow-any-identity", false, "admit everybody the OIDC issuer authenticates (only for a private issuer)")
-	flag.BoolVar(&o.trustForwardedFor, "trust-forwarded-for", false, "take the client address from X-Forwarded-For (set only behind an ingress that sets it)")
+	flag.IntVar(&o.forwardedForHops, "forwarded-for-hops", 1, "proxies in front of the gateway that append to X-Forwarded-For (ingress: 1, cloud load balancer + ingress: 2; 0: use the TCP peer)")
 	flag.DurationVar(&o.tokenTTL, "token-ttl", 30*24*time.Hour, "lifetime of tokens issued by podide login")
 	flag.IntVar(&o.sshPort, "ssh-port", gateway.DefaultSSHPort, "sshd port in workspace pods")
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -197,5 +197,5 @@ func loginConfig(ctx context.Context, o options, tokens gateway.TokenStore) (*ga
 	if err != nil {
 		return nil, err
 	}
-	return &gateway.LoginConfig{ExternalURL: ext, Identity: idp, SessionKey: key, Tokens: tokens, TokenTTL: o.tokenTTL, TrustForwardedFor: o.trustForwardedFor}, nil
+	return &gateway.LoginConfig{ExternalURL: ext, Identity: idp, SessionKey: key, Tokens: tokens, TokenTTL: o.tokenTTL, ForwardedForHops: o.forwardedForHops}, nil
 }
