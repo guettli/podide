@@ -1,0 +1,36 @@
+#!/bin/sh
+# podide-sshd-prepare: the root step of a workspace's sshd. Run it as root
+# before podide-sshd starts as the workspace user ($TARGET_USER), e.g. as
+# envbuilder's setup script (ENVBUILDER_SETUP_SCRIPT). Idempotent.
+#
+#   - Unlock the user's account for key login: sshd (without PAM) refuses an
+#     account whose password field starts with "!", which useradd leaves;
+#     "*" still allows no password login.
+#   - Remove the "tty" group: an unprivileged sshd hands the pty to that group
+#     and fails with chown(/dev/pts/N, uid, 5): Operation not permitted;
+#     without it OpenSSH uses the user's own group.
+#   - Create /run/sshd, which sshd needs when it does run as root.
+set -eu
+
+user="${TARGET_USER:-}"
+if [ -n "$user" ] && [ "$user" != root ] && [ -f /etc/shadow ]; then
+	awk -F: -v OFS=: -v u="$user" '$1 == u && $2 ~ /^!/ { $2 = "*" } { print }' /etc/shadow >/etc/shadow.podide
+	cat /etc/shadow.podide >/etc/shadow
+	rm -f /etc/shadow.podide
+fi
+
+for f in /etc/group /etc/gshadow; do
+	if [ -f "$f" ] && grep -q '^tty:' "$f"; then
+		grep -v '^tty:' "$f" >"$f.podide" || true
+		cat "$f.podide" >"$f"
+		rm -f "$f.podide"
+	fi
+done
+
+install -d -m 0755 /run/sshd
+
+# The workspace user, for podide-sshd's banner: the launcher only knows its
+# uid, and two passwd entries can share it.
+if [ -n "$user" ]; then
+	printf '%s\n' "$user" >/run/sshd/podide-user
+fi
