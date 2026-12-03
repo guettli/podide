@@ -27,9 +27,9 @@ import (
 // DefaultSSHPort is where the podide sshd feature listens in a workspace.
 const DefaultSSHPort = 2222
 
-// Workspaces looks workspaces up.
+// Workspaces looks a workspace up by its owner and name.
 type Workspaces interface {
-	Get(ctx context.Context, name string) (*workspace.Workspace, error)
+	Get(ctx context.Context, owner, name string) (*workspace.Workspace, error)
 }
 
 // Config configures a Gateway.
@@ -47,6 +47,12 @@ type Config struct {
 	// Login enables the browser login and `podide login`; nil disables
 	// them (tokens then come from elsewhere, e.g. a static token file).
 	Login *LoginConfig
+	// Manager enables the workspace API (create, list, delete); nil
+	// disables it.
+	Manager Manager
+	// MaxWorkspaces caps workspaces per owner; 0 means
+	// DefaultMaxWorkspaces.
+	MaxWorkspaces int
 	// CA signs user certificates; nil disables the certificate endpoints.
 	CA *sshca.CA
 	// CertTTL is how long user certificates are valid; 0 means
@@ -63,6 +69,8 @@ type Gateway struct {
 	tunnels map[*websocket.Conn]struct{}
 
 	web *web // nil without Login
+
+	createLocks ownerLocks
 }
 
 // New returns a Gateway.
@@ -85,11 +93,17 @@ func New(cfg Config) *Gateway {
 	if cfg.CertTTL == 0 {
 		cfg.CertTTL = DefaultCertTTL
 	}
+	if cfg.MaxWorkspaces == 0 {
+		cfg.MaxWorkspaces = DefaultMaxWorkspaces
+	}
 	g := &Gateway{cfg: cfg, mux: http.NewServeMux(), tunnels: map[*websocket.Conn]struct{}{}}
 	g.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok\n")
 	})
 	g.mux.HandleFunc("GET /api/v1/workspaces/{name}/ssh", g.connectSSH)
+	if cfg.Manager != nil {
+		g.registerAPI()
+	}
 	if cfg.CA != nil {
 		g.mux.HandleFunc("POST /api/v1/ssh/certificate", g.signCert)
 		g.mux.HandleFunc("GET /api/v1/ssh/user-ca", g.userCA)
@@ -117,21 +131,36 @@ func writeError(w http.ResponseWriter, status int, msg, code string) {
 	}{msg, code})
 }
 
+// authenticate answers 401 for missing or bad credentials and 502 when
+// they could not be checked.
+func (g *Gateway) authenticate(w http.ResponseWriter, r *http.Request) (Principal, bool) {
+	p, err := g.cfg.Auth.Authenticate(r)
+	if errors.Is(err, ErrUnauthenticated) {
+		writeError(w, http.StatusUnauthorized, "missing or invalid token; run podide login", "unauthenticated")
+		return Principal{}, false
+	}
+	if err != nil {
+		slog.ErrorContext(r.Context(), "authenticate", "err", err)
+		writeError(w, http.StatusBadGateway, "cannot check the token; see the gateway log", "backend-error")
+		return Principal{}, false
+	}
+	return p, true
+}
+
 // connectSSH relays a WebSocket to the workspace's sshd. Only a bearer
 // token authenticates it, never a cookie: a cookie would let any web page
 // the user visits open the tunnel (cross-site WebSocket hijacking).
 func (g *Gateway) connectSSH(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	p, err := g.cfg.Auth.Authenticate(r)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "missing or invalid token; run podide login", "unauthenticated")
+	p, ok := g.authenticate(w, r)
+	if !ok {
 		return
 	}
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		writeError(w, http.StatusBadRequest, "not a WebSocket upgrade; use podide ssh-proxy", "")
 		return
 	}
-	ws, err := g.cfg.Workspaces.Get(r.Context(), name)
+	ws, err := g.cfg.Workspaces.Get(r.Context(), p.Owner, name)
 	switch {
 	case errors.Is(err, workspace.ErrNotFound):
 		writeError(w, http.StatusNotFound, "workspace "+name+" not found", "workspace-not-found")
@@ -140,10 +169,10 @@ func (g *Gateway) connectSSH(w http.ResponseWriter, r *http.Request) {
 		slog.ErrorContext(r.Context(), "get workspace", "workspace", name, "err", err)
 		writeError(w, http.StatusBadGateway, "cannot look up the workspace; see the gateway log", "backend-error")
 		return
-	case ws.Owner == "" || ws.Owner != p.Owner:
-		// The same answer as for a missing workspace, checked before
-		// readiness: others learn neither that it exists nor its state.
-		slog.InfoContext(r.Context(), "ssh tunnel refused: not the owner", "workspace", name, "caller", p.Owner)
+	case ws.Owner == "" || ws.Owner != p.Owner || ws.Deleting:
+		// Names are per owner, so the lookup only finds the caller's own;
+		// this is the second lock. The same answer as for a missing one.
+		slog.InfoContext(r.Context(), "ssh tunnel refused", "workspace", name, "caller", p.Owner, "deleting", ws.Deleting)
 		writeError(w, http.StatusNotFound, "workspace "+name+" not found", "workspace-not-found")
 		return
 	case !ws.Ready:

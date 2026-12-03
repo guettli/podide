@@ -40,6 +40,7 @@ type options struct {
 	externalURL, issuer, clientID, clientSecretFile        string
 	sessionKeyFile, allowedEmails, allowedDomains          string
 	caKeyFile                                              string
+	maxWorkspaces                                          int
 	certTTL                                                time.Duration
 	allowAny                                               bool
 	tokenTTL                                               time.Duration
@@ -64,12 +65,16 @@ func run() error {
 	flag.DurationVar(&o.tokenTTL, "token-ttl", 30*24*time.Hour, "lifetime of tokens issued by podide login")
 	flag.IntVar(&o.sshPort, "ssh-port", gateway.DefaultSSHPort, "sshd port in workspace pods")
 	flag.StringVar(&o.caKeyFile, "ssh-ca-key-file", "", `SSH CA private key (ssh-keygen -t ed25519 -N "" -f ca); workspaces trust its certificates`)
+	flag.IntVar(&o.maxWorkspaces, "max-workspaces-per-user", gateway.DefaultMaxWorkspaces, "workspaces one user may have")
 	flag.DurationVar(&o.certTTL, "ssh-cert-ttl", gateway.DefaultCertTTL, "validity of user certificates")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.Version)
 		return nil
+	}
+	if o.maxWorkspaces < 1 {
+		return errors.New("--max-workspaces-per-user must be at least 1")
 	}
 	if o.certTTL < 2*time.Hour {
 		return errors.New("--ssh-cert-ttl must be at least 2h: clients renew when less than an hour is left")
@@ -118,13 +123,16 @@ func run() error {
 	if login == nil && o.tokensFile == "" {
 		return errors.New("no way to authenticate: pass --oidc-issuer (with --external-url, --oidc-client-id) or --tokens-file")
 	}
+	store := &workspace.Store{Client: kc, Namespace: o.workspaceNamespace}
 	g := gateway.New(gateway.Config{
-		Auth:       auth,
-		Workspaces: &workspace.Store{Client: kc, Namespace: o.workspaceNamespace},
-		SSHPort:    o.sshPort,
-		Login:      login,
-		CA:         ca,
-		CertTTL:    o.certTTL,
+		Auth:          auth,
+		Workspaces:    store,
+		Manager:       store,
+		MaxWorkspaces: o.maxWorkspaces,
+		SSHPort:       o.sshPort,
+		Login:         login,
+		CA:            ca,
+		CertTTL:       o.certTTL,
 	})
 	go collectExpiredTokens(ctx, tokens)
 

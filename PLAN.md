@@ -65,6 +65,11 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
   pools labelled `podide.sharedinbox.de/enabled=true`.
 - The claim's status mirrors the Pod IPs, so the gateway needs no access to
   Pods.
+- The gateway passes the owner's SSH principal to the workspace as
+  `PODIDE_SSH_PRINCIPALS` in the claim's `spec.env`. The SandboxTemplate
+  must set `envVarsInjectionPolicy: Allowed`; agent-sandbox puts the
+  variable into the first container. A claim with env always cold-starts
+  (no warm pod is taken); per-owner warm pods are a later optimisation.
 - API tokens are stored hashed (Secret first, maybe a CRD later).
 - No database; everything fits GitOps. Revisit only if token volume demands it.
 
