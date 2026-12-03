@@ -12,7 +12,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancel superseded PR runs only: every push to main gets its result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -21,5 +22,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: jdx/mise-action@v3
-      - name: prek
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+            ~/.cache/prek
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum', 'mise.toml', '.pre-commit-config.yaml') }}
+          restore-keys: go-${{ runner.os }}-
+      - name: check
         run: mise run check

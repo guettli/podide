@@ -2,7 +2,7 @@
 # (`mise run setup`) and in CI (`mise run check`).
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v5.0.0
+    rev: v6.0.0
     hooks:
       - id: check-added-large-files
         args: [--maxkb=512]
@@ -29,7 +29,7 @@ repos:
         name: golangci-lint
         entry: golangci-lint run ./...
         language: system
-        types: [go]
+        files: (\.go|^go\.(mod|sum)|^\.golangci\.yml)$
         pass_filenames: false
       - id: go-test
         name: go test
@@ -37,5 +37,5 @@ repos:
         # git work on their temp repos, not on this one.
         entry: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE go test -race ./...
         language: system
-        types: [go]
+        files: (\.go|^go\.(mod|sum))$
         pass_filenames: false
