@@ -15,6 +15,8 @@ import (
 type Principal struct {
 	// Owner is the identity workspaces are owned by ("<issuer>#<subject>").
 	Owner string
+	// Name is for display: the e-mail or user name the IdP reported.
+	Name string
 }
 
 // ErrUnauthenticated means the request carried no valid credentials.

@@ -10,11 +10,13 @@ Status: early development. See [PLAN.md](PLAN.md).
 ## Client
 
 ```sh
-podide config-ssh --server https://podide.example.com
+podide login --server https://podide.example.com
 ssh vscode@podide--my-workspace
 ```
 
-`config-ssh` writes a `Host podide--*` block to `~/.ssh/podide/config` and adds
+`login` shows a code; open the printed URL, sign in with your identity
+provider, check the code and approve. The token lands in
+`~/.config/podide/tokens/<host>`, and `login` runs `config-ssh`, which writes a `Host podide--*` block to `~/.ssh/podide/config` and adds
 `Include podide/config` at the top of `~/.ssh/config`. The block's
 `ProxyCommand` runs `podide ssh-proxy`, which tunnels ssh through the gateway
 (HTTPS/WebSocket). VS Code Remote-SSH uses the same host alias.
