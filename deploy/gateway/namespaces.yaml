@@ -4,8 +4,15 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: podide
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
 ---
+# Workspace containers start as root for podide-sshd-prepare and drop to
+# the workspace user (setpriv): baseline, not restricted. Isolation between
+# workspaces comes from the runtime (e.g. gVisor), not from the user.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: podide-workspaces
+  labels:
+    pod-security.kubernetes.io/enforce: baseline

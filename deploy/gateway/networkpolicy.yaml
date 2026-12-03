@@ -1,7 +1,8 @@
-# Workspace pods accept connections only from the gateway, so the SSH
-# tunnel (owner check, token, certificate) is the only way in. Port
-# forwards for previews go through SSH as well. Needs a CNI that enforces
-# NetworkPolicy.
+# Lets the gateway reach workspace pods on port 2222. With nothing else
+# selecting the pods, this is the only way in. agent-sandbox's managed
+# template policy (the default) adds its own router; NetworkPolicies add
+# up. Either way, sshd accepts only podide certificates. Port forwards for
+# previews go through SSH. Needs a CNI that enforces NetworkPolicy.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

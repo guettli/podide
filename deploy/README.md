@@ -16,15 +16,18 @@ kubectl -n podide create secret generic podide-gateway \
 ```
 
 Register `https://<your host>/auth/callback` as redirect URI with the OIDC
-provider.
+provider. `ssh-keygen` also wrote `ssh-ca-key.pub`: the CA's public key that
+workspace images (or templates, via `PODIDE_SSH_USER_CA`) trust.
 
 ## 2. Gateway
 
 `deploy/gateway` is a Kustomize base: namespaces `podide` (gateway, token
 Secrets) and `podide-workspaces`, least-privilege RBAC, the Deployment, a
-Service and the NetworkPolicy that lets only the gateway reach workspaces
-on port 2222. Add an overlay with the image tag, the OIDC arguments and an
-Ingress:
+Service and the NetworkPolicy that lets the gateway reach workspaces on
+port 2222. Add an overlay with the image tag, the OIDC arguments and an
+Ingress. Do not set `namespace:` in the overlay: the base spans two
+namespaces whose names also appear in arguments, RoleBindings and the
+NetworkPolicy.
 
 ```yaml
 # kustomization.yaml
@@ -53,11 +56,12 @@ patches:
         value: --allowed-email-domains=example.com
 ```
 
-The Ingress routes the host to Service `podide-gateway` port 80. SSH
-sessions are long-lived WebSockets: raise the proxy's read timeout (ingress-
-nginx: `nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"`); the
-gateway pings every 30 s. With more than one proxy hop in front of the
-gateway (a cloud load balancer and an ingress), add
+Route the host (Ingress or Gateway API HTTPRoute) to Service
+`podide-gateway` port 80; the proxy must pass WebSocket upgrades. SSH
+sessions are long-lived WebSockets; the gateway pings every 30 s, so a
+proxy idle timeout of 60 s or more is enough. The gateway takes the client
+address from X-Forwarded-For, one hop by default (the ingress). With an L7
+load balancer in front of an ingress that keeps its X-Forwarded-For, add
 `--forwarded-for-hops=2`.
 
 ## 3. An environment
@@ -67,6 +71,13 @@ users can create workspaces from. Build the image from its
 `devcontainer.json` (it adds the [sshd feature](../features/src/sshd/NOTES.md)
 with the gateway's CA from `GET /api/v1/ssh/user-ca`), push it, and set it
 in `sandboxtemplate.yaml`.
+
+Workspaces are ephemeral: the example keeps the sshd host key and
+`/workspaces` in emptyDirs, which survive container restarts but not the
+pod. Keep work in git, or add `volumeClaimTemplates` to the template.
+The example's `vscode` user has passwordless sudo, so it is root in its
+container; isolate workspaces with a sandboxing runtime such as gVisor
+(`runtimeClassName`).
 
 ## 4. Use it
 
