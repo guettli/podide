@@ -11,6 +11,9 @@ Status: early development. See [PLAN.md](PLAN.md).
 
 ```sh
 podide login --server https://podide.example.com
+podide environments
+podide workspace create my-workspace --environment go
+podide workspace list
 ssh vscode@podide--my-workspace
 ```
 
