@@ -5,6 +5,7 @@ go = "1.26.11"
 "aqua:golangci/golangci-lint" = "2.15.0"
 "aqua:j178/prek" = "0.6.0"
 "aqua:koalaman/shellcheck" = "0.11.0"
+"aqua:goreleaser/goreleaser" = "2.20.3"
 
 [tasks.setup]
 description = "Install the git hook"
@@ -13,3 +14,7 @@ run = "prek install"
 [tasks.check]
 description = "Run every check CI runs"
 run = "prek run --all-files --show-diff-on-failure"
+
+[tasks.snapshot]
+description = "Build release artifacts locally (no publishing)"
+run = "goreleaser release --snapshot --clean --skip=publish,ko"

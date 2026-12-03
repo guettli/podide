@@ -1,0 +1,56 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # GitHub release
+  packages: write # ghcr.io: gateway image, devcontainer feature
+  id-token: write # build provenance
+  attestations: write
+
+jobs:
+  goreleaser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: jdx/mise-action@v3
+      # Release only what passes the same checks as CI.
+      - name: openssh-server
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openssh-server
+      - name: check
+        run: mise run check
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: goreleaser
+        run: goreleaser release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Signed provenance for the archives (verify with gh attestation
+      # verify, or mise's github backend).
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: dist/checksums.txt
+
+  feature:
+    # Prereleases (v1.2.0-rc.1) do not publish the feature.
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      # Publishes features/src/sshd as ghcr.io/guettli/podide/sshd with the
+      # version in its devcontainer-feature.json.
+      - uses: devcontainers/action@v1
+        with:
+          publish-features: "true"
+          base-path-to-features: ./features/src
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

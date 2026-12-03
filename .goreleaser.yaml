@@ -1,0 +1,87 @@
+# Releases: `git tag vX.Y.Z && git push origin vX.Y.Z` runs
+# .github/workflows/release.yml. Builds and archives are reproducible:
+# timestamps come from the commit, owners are fixed.
+version: 2
+
+builds:
+  - id: podide
+    main: ./cmd/podide
+    binary: podide
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    ldflags: ["-s -w -X github.com/guettli/podide/internal/version.Version={{ .Version }}"]
+  - id: podide-gateway
+    main: ./cmd/podide-gateway
+    binary: podide-gateway
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    ldflags: ["-s -w -X github.com/guettli/podide/internal/version.Version={{ .Version }}"]
+
+archives:
+  # Plain names (podide_<os>_<arch>) so `mise use github:guettli/podide`
+  # and scripts find them.
+  - id: podide
+    ids: [podide]
+    name_template: "podide_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    builds_info: &fileinfo
+      owner: root
+      group: root
+      mtime: "{{ .CommitDate }}"
+    files:
+      - src: LICENSE
+        info: *fileinfo
+      - src: README.md
+        info: *fileinfo
+  - id: podide-gateway
+    ids: [podide-gateway]
+    name_template: "podide-gateway_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    builds_info: *fileinfo
+    files:
+      - src: LICENSE
+        info: *fileinfo
+
+checksum:
+  name_template: checksums.txt
+
+kos:
+  - id: podide-gateway
+    build: podide-gateway
+    repositories: [ghcr.io/guettli/podide-gateway]
+    bare: true
+    base_image: cgr.dev/chainguard/static
+    platforms: [linux/amd64, linux/arm64]
+    # A prerelease (v1.2.0-rc.1) does not move latest; empty tags are dropped.
+    tags: ["{{ .Version }}", '{{ if not .Prerelease }}latest{{ end }}']
+    sbom: none
+    creation_time: "{{ .CommitTimestamp }}"
+    # Override what the base image's labels would say (Chainguard "static").
+    labels: &imagemeta
+      org.opencontainers.image.title: podide-gateway
+      org.opencontainers.image.description: "podide gateway: SSH over HTTPS to Kubernetes workspace pods (agent-sandbox)"
+      org.opencontainers.image.url: https://github.com/guettli/podide
+      org.opencontainers.image.source: https://github.com/guettli/podide
+      org.opencontainers.image.vendor: podide
+      org.opencontainers.image.authors: podide contributors
+      org.opencontainers.image.licenses: Apache-2.0
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.created: "{{ .CommitDate }}"
+    # ghcr shows a multi-arch image's description from the index.
+    annotations: *imagemeta
+
+changelog:
+  use: github-native
+
+release:
+  prerelease: auto
