@@ -58,8 +58,13 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
 
 ### 3.1 State lives in Kubernetes objects
 
-- A workspace is a `SandboxClaim` annotated `podide.sharedinbox.de/owner=<issuer>#<sub>`.
-- Templates offered to users carry the label `podide.sharedinbox.de/enabled=true`.
+- A workspace is a `SandboxClaim` labelled `podide.sharedinbox.de/workspace=true`
+  and annotated `podide.sharedinbox.de/owner=<issuer>#<sub>`.
+- In agent-sandbox v1beta1 a claim references a `SandboxWarmPool`, which
+  references the `SandboxTemplate`. Environments offered to users are warm
+  pools labelled `podide.sharedinbox.de/enabled=true`.
+- The claim's status mirrors the Pod IPs, so the gateway needs no access to
+  Pods.
 - API tokens are stored hashed (Secret first, maybe a CRD later).
 - No database; everything fits GitOps. Revisit only if token volume demands it.
 
@@ -68,8 +73,12 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
 - The sshd in the pod trusts only the podide CA (`TrustedUserCAKeys`); there
   is no `authorized_keys`.
 - On login the gateway signs the user's public key for a short time (e.g.
-  16 h). The principal is the workspace login user; the key ID carries the
-  owner for the audit log.
+  16 h). The certificate's principal is the owner's identity, and each
+  workspace's sshd accepts only its owner's principal
+  (`AuthorizedPrincipalsFile`, set when the claim is created). So the owner
+  check does not rest on the gateway alone: a stale pod IP in a claim's
+  status (it is eventually consistent, and IPs are reused) cannot log a
+  user into someone else's pod.
 - The CLI stores the certificate next to the key and references it with
   `CertificateFile` in the generated ssh config.
 - Benefits: new keys work on existing workspaces at once, no long-lived keys
@@ -93,7 +102,12 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
 - The CLI gets its token through a device login approved in the browser; it
   works over ssh, too.
 
-### 3.4 Network
+### 3.4 Network and RBAC
+
+- The owner annotation is the root of trust: only podide may create or
+  update SandboxClaims in the workspace namespace. The gateway's own Role
+  needs `get` (later `create`, `list`, `delete`, `patch`) on
+  `sandboxclaims` in `extensions.agents.x-k8s.io`; no access to Pods.
 
 - A NetworkPolicy lets only the gateway reach port 2222 of workspace pods.
 - VS Code downloads its server from `update.code.visualstudio.com`: allow that
