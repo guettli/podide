@@ -1,0 +1,147 @@
+# podide – Plan
+
+podide opens your **local desktop IDE** (VS Code, Cursor, JetBrains Gateway,
+plain `ssh`) in a workspace pod on Kubernetes. Workspaces are
+[agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) `Sandbox`es.
+Developers need no open SSH port and no cluster credentials: they connect
+through an HTTPS gateway that checks who they are and which workspaces they
+own.
+
+Status: planning. The core (gateway tunnel, CLI, sshd feature) exists in
+[agentloop](https://github.com/guettli/agentloop) and will be extracted and
+generalised; podide itself does not depend on agentloop.
+
+## 1. Scope
+
+In scope:
+
+- Create, list, pause, resume and delete workspaces from a `SandboxTemplate`.
+- Connect a desktop IDE via Remote-SSH, in one click from a link.
+- Login via any OIDC provider; users reach only their own workspaces.
+- SSH stays end-to-end encrypted between client and the sshd in the pod; the
+  gateway only relays bytes.
+
+Out of scope:
+
+- Web IDEs (code-server, openvscode-server).
+- An own environment model (no Terraform). The `SandboxTemplate` defines the
+  environment.
+- Building images. Users bring an image (their CI, a devcontainer prebuild, …)
+  that contains the podide sshd feature.
+- Workloads other than agent-sandbox `Sandbox`es (no plain Pods or
+  Deployments).
+- A platform in the style of Coder: no database if it can be avoided, no
+  WireGuard mesh.
+
+## 2. Architecture
+
+```
+VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/WebSocket
+   │                                                          │
+   └─ extension (link, login, ssh config)                     ▼
+                                       podide-gateway (Deployment in the cluster)
+                                         OIDC, tokens, SSH CA, owner check, wake-up
+                                                          │ TCP
+                                                          ▼
+                                    Sandbox pod: sshd on :2222 (devcontainer feature)
+```
+
+| Component | Content | Starting point in agentloop |
+|---|---|---|
+| **podide-gateway** (Go) | HTTPS API, OIDC login, device login for the CLI, API tokens with scope `ssh`, SSH CA, WebSocket→TCP relay to the pod, workspace management, idle detection | `internal/webui/apiv1_ssh.go`, `apiv1_workspaces.go`, `workspace_idle.go`, `internal/k8s/workspace_claims.go`, `workspace_suspend.go`, `workspace_ssh.go` |
+| **podide CLI** (Go) | `login`, `ssh-proxy`, `config-ssh` (writes `~/.ssh/podide/config` plus one `Include` line in `~/.ssh/config`) | `internal/devclient` |
+| **sshd feature** | Devcontainer feature `ghcr.io/guettli/podide/sshd`: rootless OpenSSH on 2222, uid 1000, no `tty` group, trusts the podide CA | `internal/devcontainersshd`, `contrib/devcontainer-feature` |
+| **VS Code extension** `guettli.podide` | Depends on Remote-SSH. Handles `vscode://guettli.podide/open?…`, downloads the CLI from the gateway, runs the login, writes the ssh config, opens `vscode-remote://ssh-remote+…` | new |
+| **Minimal web pages** (served by the gateway) | Login, device-login approval, workspace list with "Open in VS Code" | new |
+
+## 3. Design decisions
+
+### 3.1 State lives in Kubernetes objects
+
+- A workspace is a `SandboxClaim` annotated `podide.dev/owner=<issuer>#<sub>`.
+- Templates offered to users carry the label `podide.dev/enabled=true`.
+- API tokens are stored hashed (Secret first, maybe a CRD later).
+- No database; everything fits GitOps. Revisit only if token volume demands it.
+
+### 3.2 SSH certificates, not uploaded keys
+
+- The sshd in the pod trusts only the podide CA (`TrustedUserCAKeys`); there
+  is no `authorized_keys`.
+- On login the gateway signs the user's public key for a short time (e.g.
+  16 h). The principal is the workspace login user; the key ID carries the
+  owner for the audit log.
+- The CLI stores the certificate next to the key and references it with
+  `CertificateFile` in the generated ssh config.
+- Benefits: new keys work on existing workspaces at once, no long-lived keys
+  inside pods, revocation by expiry.
+- The CA private key lives in a Secret of the gateway; rotation keeps the old
+  CA public key trusted for one certificate lifetime.
+- To verify: whether `ssh-proxy` can renew an expired certificate before ssh
+  reads it (does ssh load `CertificateFile` before or after starting the
+  `ProxyCommand`?). Fallback: the extension/CLI renews ahead of expiry.
+
+### 3.3 Identity: generic OIDC client
+
+- The gateway is a plain OIDC client: Dex, Keycloak, Google, GitHub (via
+  Dex), …
+- The owner of a workspace is the pair (issuer, subject).
+- The CLI gets its token through a device login approved in the browser; it
+  works over ssh, too.
+
+### 3.4 Network
+
+- A NetworkPolicy lets only the gateway reach port 2222 of workspace pods.
+- VS Code downloads its server from `update.code.visualstudio.com`: allow that
+  in the egress policy or document `remote.SSH.localServerDownload`.
+- If sandboxes run on another cluster (e.g. Liqo virtual nodes), the
+  NetworkPolicy of the source cluster is not enforced there; document it.
+
+### 3.5 Extension safety
+
+- Validate every value from a link strictly (workspace names are DNS labels);
+  they end up in ssh config.
+- Ask before trusting a gateway URL seen for the first time.
+- Links never carry tokens. Token files are mode 0600.
+
+## 4. Phases
+
+### P0 – Preparation
+
+- Comment on kubernetes-sigs/agent-sandbox#2058 (desktop VS Code access) once
+  there is something to try; ask whether a link from the docs is welcome.
+- Reserve the VS Code Marketplace publisher and the Open VSX namespace; pick a
+  domain for the `podide.dev/…` labels and annotations.
+
+### P1 – MVP
+
+- Extract gateway, CLI and sshd feature from agentloop; drop all agentloop
+  types.
+- OIDC login, device login, SSH CA and certificates, workspace
+  create/list/delete, WebSocket tunnel.
+- Releases with GoReleaser on GitHub (`mise use github:guettli/podide`); the
+  gateway also serves the matching CLI for download.
+- Helm chart (or Kustomize) for the gateway.
+- Done when: `ssh` and VS Code Remote-SSH on Linux, macOS and Windows reach a
+  gVisor sandbox, on kind and on a real cluster.
+
+### P2 – VS Code extension
+
+- Link handler, CLI download, login, ssh config, open.
+- Optional: workspace tree view in the side bar.
+- Publish to the Marketplace and Open VSX; test Cursor and VSCodium.
+- Done when: a new user gets from "install extension" to an open workspace
+  with one link and one login approval, without a terminal.
+
+### P3 – Lifecycle and hardening
+
+- Pause on idle, wake on connect (`ssh-proxy` waits while the workspace
+  starts), warm pools.
+- Audit log of connections, metrics.
+- Test JetBrains Gateway.
+
+## 5. Open questions
+
+- Certificate renewal timing (see 3.2).
+- Where the CA key lives long-term (Secret vs. external KMS).
+- How a workspace picks its source repo/branch: template parameter, claim
+  annotation, or left to the image entrypoint.
