@@ -50,7 +50,7 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
 |---|---|---|
 | **podide-gateway** (Go) | HTTPS API, OIDC login, device login for the CLI, API tokens with scope `ssh`, SSH CA, WebSocket→TCP relay to the pod, workspace management, idle detection | `internal/webui/apiv1_ssh.go`, `apiv1_workspaces.go`, `workspace_idle.go`, `internal/k8s/workspace_claims.go`, `workspace_suspend.go`, `workspace_ssh.go` |
 | **podide CLI** (Go) | `login`, `ssh-proxy`, `config-ssh` (writes `~/.ssh/podide/config` plus one `Include` line in `~/.ssh/config`) | `internal/devclient` |
-| **sshd feature** | Devcontainer feature `ghcr.io/guettli/podide/sshd`: rootless OpenSSH on 2222, uid 1000, no `tty` group, trusts the podide CA | `internal/devcontainersshd`, `contrib/devcontainer-feature` |
+| **sshd feature** | Devcontainer feature `ghcr.io/guettli/podide/sshd` (`features/src/sshd`): rootless OpenSSH on 2222, no `tty` group, `TrustedUserCAKeys` + `AuthorizedPrincipalsFile` from `PODIDE_SSH_PRINCIPALS`, no `authorized_keys` | `internal/devcontainersshd`, `contrib/devcontainer-feature` |
 | **VS Code extension** `podide.podide` | Depends on Remote-SSH. Handles `vscode://podide.podide/open?…`, downloads the CLI from the gateway, runs the login, writes the ssh config, opens `vscode-remote://ssh-remote+…` | new |
 | **Minimal web pages** (served by the gateway) | Login, device-login approval, workspace list with "Open in VS Code" | new |
 

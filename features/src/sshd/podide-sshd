@@ -1,0 +1,149 @@
+#!/bin/sh
+# podide-sshd: runs OpenSSH's sshd in the foreground as the calling user, no
+# root needed. A podide workspace runs it (as its main process or next to
+# it), after podide-sshd-prepare ran as root.
+#
+# Who may log in: only certificates signed by the podide gateway's user CA
+# ($PODIDE_SSH_USER_CA, else /etc/podide/user_ca.pub) whose principal is
+# one of $PODIDE_SSH_PRINCIPALS (one per line or space-separated), which the
+# gateway sets on the workspace's claim to its owner's principal. There is
+# no authorized_keys and no password login.
+#
+# Port: $PODIDE_SSHD_PORT, default 2222. The host key is generated on first
+# start under $PODIDE_SSHD_DIR (default $HOME/.podide-sshd) and kept as long
+# as HOME is.
+#
+# The version banner ends in "podide-user=<login>": sshd without root only
+# lets its own user log in, so clients can learn the name to use.
+#
+# Sessions get this script's environment (HOME, PATH, ...); sshd would
+# otherwise start them with a bare environment from /etc/passwd. An sshd
+# older than OpenSSH 7.8 has no SetEnv; it runs without.
+#
+# StrictModes is off: HOME may be a volume the user does not own, and the
+# container has a single user.
+set -eu
+
+port="${PODIDE_SSHD_PORT:-2222}"
+dir="${PODIDE_SSHD_DIR:-$HOME/.podide-sshd}"
+sshd="${PODIDE_SSHD_BIN:-/usr/sbin/sshd}"
+if [ ! -x "$sshd" ]; then
+	sshd="$(command -v sshd || true)"
+fi
+if [ -z "$sshd" ]; then
+	echo "podide-sshd: sshd not found (install openssh-server or set \$PODIDE_SSHD_BIN)" >&2
+	exit 1
+fi
+case "$port" in
+'' | *[!0-9]*)
+	echo "podide-sshd: PODIDE_SSHD_PORT must be a number, got '$port'" >&2
+	exit 1
+	;;
+esac
+# The paths go into sshd_config, quoted; keep characters out that quoting
+# or sshd's %-tokens would not survive.
+case "$dir" in
+*'"'* | *%* | *"
+"*)
+	echo "podide-sshd: PODIDE_SSHD_DIR must not contain a double quote, % or a newline: $dir" >&2
+	exit 1
+	;;
+esac
+mkdir -p "$dir"
+chmod 700 "$dir" 2>/dev/null || true
+
+key="$dir/ssh_host_ed25519_key"
+if [ ! -f "$key" ]; then
+	ssh-keygen -q -t ed25519 -N '' -C podide-sshd -f "$key"
+fi
+
+ca="$dir/user_ca.pub"
+if [ -n "${PODIDE_SSH_USER_CA:-}" ]; then
+	printf '%s\n' "$PODIDE_SSH_USER_CA" >"$ca"
+elif [ -f /etc/podide/user_ca.pub ]; then
+	cp /etc/podide/user_ca.pub "$ca"
+else
+	echo "podide-sshd: no user CA: set \$PODIDE_SSH_USER_CA or the feature option userCaKey" >&2
+	exit 1
+fi
+
+principals="$dir/principals"
+printf '%s\n' "${PODIDE_SSH_PRINCIPALS:-}" | awk '{ for (i = 1; i <= NF; i++) print $i }' | grep -E '^[A-Za-z0-9._@-]+$' >"$principals" || true
+if [ ! -s "$principals" ]; then
+	echo "podide-sshd: \$PODIDE_SSH_PRINCIPALS is empty: nobody can log in" >&2
+fi
+
+# The login name: the user podide-sshd-prepare recorded ($TARGET_USER) when
+# it is a name with our uid; id -un prints the first passwd entry with that
+# uid, and images often have two (ubuntu and the devcontainer user share
+# 1000).
+user="$(id -un 2>/dev/null || id -u)"
+named="$(head -n 1 "${PODIDE_SSHD_USER_FILE:-/run/sshd/podide-user}" 2>/dev/null || true)"
+case "$named" in
+'' | [0-9]* | *[!A-Za-z0-9._-]*) ;;
+*)
+	if [ "$(id -u "$named" 2>/dev/null)" = "$(id -u)" ]; then
+		user="$named"
+	fi
+	;;
+esac
+
+config="$dir/sshd_config"
+cat >"$config" <<CONFIG
+Port $port
+HostKey "$key"
+PidFile none
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthorizedKeysFile none
+TrustedUserCAKeys "$ca"
+AuthorizedPrincipalsFile "$principals"
+StrictModes no
+AllowTcpForwarding yes
+X11Forwarding no
+PrintMotd no
+Subsystem sftp internal-sftp
+VersionAddendum podide-user=$user
+CONFIG
+
+if ! errors=$("$sshd" -t -f "$config" 2>&1); then
+	echo "podide-sshd: sshd rejects the generated config: $errors" >&2
+	exit 1
+fi
+
+# One SetEnv line with every variable sshd_config can carry in double
+# quotes: values with a newline, a double quote or a backslash are left
+# out, as are per-process and per-session variables (SetEnv would override
+# what sshd sets for each session, e.g. a forwarded agent's SSH_AUTH_SOCK)
+# and podide's own.
+setenv=$(awk 'BEGIN {
+	for (name in ENVIRON) {
+		if (name !~ /^[A-Za-z_][A-Za-z0-9_]*$/) continue
+		if (name ~ /^(HOSTNAME|PWD|OLDPWD|SHLVL|_|TERM|AWKPATH|AWKLIBPATH|HOME|USER|LOGNAME|MAIL|SHELL|DISPLAY|SSH_.*|VSCODE_.*|PODIDE_.*)$/) continue
+		value = ENVIRON[name]
+		if (value ~ /[\n"\\]/) continue
+		printf " \"%s=%s\"", name, value
+	}
+}')
+
+# try_option appends a line the running sshd may not know, and drops it
+# again when sshd -t rejects the config.
+try_option() {
+	cp "$config" "$config.ok"
+	echo "$1" >>"$config"
+	if ! "$sshd" -t -f "$config" 2>/dev/null; then
+		mv "$config.ok" "$config"
+		return 1
+	fi
+	rm -f "$config.ok"
+}
+
+# Every connection comes from the gateway's address; OpenSSH 9.8's
+# per-source penalties would lock everybody out after a few failed logins.
+try_option "PerSourcePenalties no" || true
+if [ -n "$setenv" ]; then
+	try_option "SetEnv$setenv" ||
+		echo "podide-sshd: sshd rejects SetEnv (older than OpenSSH 7.8?); sessions get sshd's default environment" >&2
+fi
+exec "$sshd" -D -e -f "$config"
