@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -36,11 +37,7 @@ func newLoginCmd() *cobra.Command {
 			// Check the ssh config can be written before the user approves.
 			var block string
 			if !noSSHConfig {
-				self, err := client.SelfCommand()
-				if err != nil {
-					return err
-				}
-				if block, err = client.SSHBlock(self, u.String(), prefix, opts.TokenFile); err != nil {
+				if block, err = sshBlock(u, prefix, opts.TokenFile); err != nil {
 					return err
 				}
 			}
@@ -49,6 +46,11 @@ func newLoginCmd() *cobra.Command {
 				return err
 			}
 			_, _ = fmt.Fprintf(out, "\nSigned in as %s. Token written to %s.\n", res.Name, res.TokenFile)
+			if _, err := client.RefreshCert(cmd.Context(), client.CertOptions{
+				Server: u.String(), TokenFile: opts.TokenFile, MinValid: 1000 * 24 * time.Hour,
+			}); err != nil {
+				return err
+			}
 			if noSSHConfig {
 				return nil
 			}

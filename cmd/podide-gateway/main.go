@@ -23,6 +23,7 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/guettli/podide/internal/gateway"
+	"github.com/guettli/podide/internal/sshca"
 	"github.com/guettli/podide/internal/version"
 	"github.com/guettli/podide/internal/workspace"
 )
@@ -38,6 +39,8 @@ type options struct {
 	listen, workspaceNamespace, tokenNamespace, tokensFile string
 	externalURL, issuer, clientID, clientSecretFile        string
 	sessionKeyFile, allowedEmails, allowedDomains          string
+	caKeyFile                                              string
+	certTTL                                                time.Duration
 	allowAny                                               bool
 	tokenTTL                                               time.Duration
 	sshPort, forwardedForHops                              int
@@ -60,11 +63,20 @@ func run() error {
 	flag.IntVar(&o.forwardedForHops, "forwarded-for-hops", 1, "proxies in front of the gateway that append to X-Forwarded-For (ingress: 1, cloud load balancer + ingress: 2; 0: use the TCP peer)")
 	flag.DurationVar(&o.tokenTTL, "token-ttl", 30*24*time.Hour, "lifetime of tokens issued by podide login")
 	flag.IntVar(&o.sshPort, "ssh-port", gateway.DefaultSSHPort, "sshd port in workspace pods")
+	flag.StringVar(&o.caKeyFile, "ssh-ca-key-file", "", `SSH CA private key (ssh-keygen -t ed25519 -N "" -f ca); workspaces trust its certificates`)
+	flag.DurationVar(&o.certTTL, "ssh-cert-ttl", gateway.DefaultCertTTL, "validity of user certificates")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.Version)
 		return nil
+	}
+	if o.caKeyFile == "" {
+		return errors.New("pass --ssh-ca-key-file: workspaces accept only certificates signed by it")
+	}
+	ca, err := sshca.Load(o.caKeyFile)
+	if err != nil {
+		return err
 	}
 	if o.workspaceNamespace == "" || o.tokenNamespace == "" {
 		return errors.New("pass --workspace-namespace and --token-namespace (or set $POD_NAMESPACE)")
@@ -108,6 +120,8 @@ func run() error {
 		Workspaces: &workspace.Store{Client: kc, Namespace: o.workspaceNamespace},
 		SSHPort:    o.sshPort,
 		Login:      login,
+		CA:         ca,
+		CertTTL:    o.certTTL,
 	})
 	go collectExpiredTokens(ctx, tokens)
 

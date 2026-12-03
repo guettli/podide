@@ -20,6 +20,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/guettli/podide/internal/client"
+	"github.com/guettli/podide/internal/sshca"
 	"github.com/guettli/podide/internal/workspace"
 )
 
@@ -48,8 +49,19 @@ func writeTokens(t *testing.T, lines ...string) *StaticTokens {
 	return st
 }
 
-// startSSHServer runs a minimal sshd that accepts any public key and
-// answers "exec" requests with "ran: <command>".
+// testCA is the CA of the test gateways; startSSHServer trusts it.
+var testCA = func() *sshca.CA {
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	s, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		panic(err)
+	}
+	return sshca.New(s)
+}()
+
+// startSSHServer runs a minimal sshd that, like a workspace's, accepts
+// only certificates of testCA for alice's principal, and answers "exec"
+// requests with "ran: <command>".
 func startSSHServer(t *testing.T) string {
 	t.Helper()
 	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
@@ -60,8 +72,22 @@ func startSSHServer(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	caKey, _, _, _, _ := ssh.ParseAuthorizedKey([]byte(testCA.PublicKey()))
+	checker := &ssh.CertChecker{IsUserAuthority: func(k ssh.PublicKey) bool { return string(k.Marshal()) == string(caKey.Marshal()) }}
+	principal := sshca.OwnerPrincipal("alice")
 	cfg := &ssh.ServerConfig{
-		PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return nil, nil },
+		PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			cert, ok := key.(*ssh.Certificate)
+			if !ok {
+				return nil, errors.New("only certificates")
+			}
+			// Like AuthorizedPrincipalsFile: the owner's principal, whatever
+			// the login name.
+			if err := checker.CheckCert(principal, cert); err != nil {
+				return nil, err
+			}
+			return checker.Authenticate(&principalConn{meta, principal}, key)
+		},
 	}
 	cfg.AddHostKey(signer)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -80,6 +106,15 @@ func startSSHServer(t *testing.T) string {
 	}()
 	return ln.Addr().String()
 }
+
+// principalConn reports principal as the user, so CertChecker.Authenticate
+// checks the certificate against it.
+type principalConn struct {
+	ssh.ConnMetadata
+	principal string
+}
+
+func (c *principalConn) User() string { return c.principal }
 
 func serveSSH(nc net.Conn, cfg *ssh.ServerConfig) {
 	_, chans, reqs, err := ssh.NewServerConn(nc, cfg)
@@ -118,6 +153,7 @@ func newTestGateway(t *testing.T, ws fakeWorkspaces, sshdAddr string) *httptest.
 	g := New(Config{
 		Auth:       writeTokens(t, HashToken("alice-token")+" alice", HashToken("bob-token")+" bob"),
 		Workspaces: ws,
+		CA:         testCA,
 		Dial: func(ctx context.Context, addr string) (net.Conn, error) {
 			if addr != "10.0.0.5:2222" {
 				return nil, fmt.Errorf("unexpected addr %s", addr)
@@ -159,11 +195,10 @@ func TestSSHThroughGateway(t *testing.T) {
 		})
 	}()
 
-	_, userPriv, _ := ed25519.GenerateKey(rand.Reader)
-	userSigner, _ := ssh.NewSignerFromKey(userPriv)
+	certSigner := aliceCertSigner(t, srv.URL)
 	cc, chans, reqs, err := ssh.NewClientConn(sshSide, "podide--ws-1", &ssh.ClientConfig{
 		User:            "vscode",
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(userSigner)},
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         10 * time.Second,
 	})
@@ -186,6 +221,86 @@ func TestSSHThroughGateway(t *testing.T) {
 	_ = proxySide.Close()
 	if err := <-proxyDone; err != nil {
 		t.Logf("proxy ended with %v", err)
+	}
+}
+
+// aliceCertSigner gets alice a certificate the way the CLI does and
+// returns a signer that presents it.
+func aliceCertSigner(t *testing.T, server string) ssh.Signer {
+	t.Helper()
+	dir := t.TempDir()
+	keyFile, certFile := filepath.Join(dir, "id_ed25519"), filepath.Join(dir, "cert.pub")
+	if _, err := client.RefreshCert(context.Background(), client.CertOptions{
+		Server: server, TokenFile: tokenFile(t, "alice-token"), KeyFile: keyFile, CertFile: certFile,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, _ := os.ReadFile(keyFile)
+	key, err := ssh.ParsePrivateKey(keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certLine, _ := os.ReadFile(certFile)
+	pub, _, _, _, err := ssh.ParseAuthorizedKey(certLine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := ssh.NewCertSigner(pub.(*ssh.Certificate), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cs
+}
+
+func TestCertificateEndpoints(t *testing.T) {
+	srv := newTestGateway(t, fakeWorkspaces{}, "127.0.0.1:1")
+	resp, err := http.Get(srv.URL + "/api/v1/ssh/user-ca")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if string(b) != testCA.PublicKey() {
+		t.Errorf("user-ca = %q", b)
+	}
+	post := func(token, body string) int {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/ssh/certificate", strings.NewReader(body))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := post("", `{"publicKey":"x"}`); got != http.StatusUnauthorized {
+		t.Errorf("no token: %d", got)
+	}
+	if got := post("alice-token", `{"publicKey":"not a key"}`); got != http.StatusBadRequest {
+		t.Errorf("bad key: %d", got)
+	}
+	// Bob's certificate does not open alice's workspace sshd.
+	sshd := startSSHServer(t)
+	bobDir := t.TempDir()
+	if _, err := client.RefreshCert(context.Background(), client.CertOptions{
+		Server: srv.URL, TokenFile: tokenFile(t, "bob-token"),
+		KeyFile: filepath.Join(bobDir, "id"), CertFile: filepath.Join(bobDir, "cert.pub"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, _ := os.ReadFile(filepath.Join(bobDir, "id"))
+	key, _ := ssh.ParsePrivateKey(keyPEM)
+	certLine, _ := os.ReadFile(filepath.Join(bobDir, "cert.pub"))
+	pub, _, _, _, _ := ssh.ParseAuthorizedKey(certLine)
+	cs, _ := ssh.NewCertSigner(pub.(*ssh.Certificate), key)
+	_, err = ssh.Dial("tcp", sshd, &ssh.ClientConfig{
+		User: "vscode", Auth: []ssh.AuthMethod{ssh.PublicKeys(cs)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second,
+	})
+	if err == nil {
+		t.Fatal("bob's certificate opened alice's sshd")
 	}
 }
 

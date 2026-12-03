@@ -79,8 +79,10 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
   check does not rest on the gateway alone: a stale pod IP in a claim's
   status (it is eventually consistent, and IPs are reused) cannot log a
   user into someone else's pod.
-- The CLI stores the certificate next to the key and references it with
-  `CertificateFile` in the generated ssh config.
+- The CLI keeps its own key (`~/.config/podide/id_ed25519`; the user's
+  keys are not touched) and the certificate per gateway in
+  `~/.config/podide/certs/`, referenced by `IdentityFile`,
+  `CertificateFile` and `IdentitiesOnly` in the generated ssh config.
 - Benefits: new keys work on existing workspaces at once, no long-lived keys
   inside pods, revocation by expiry.
 - The CA private key lives in a Secret of the gateway; rotation keeps the old
@@ -90,9 +92,15 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
   `~/.ssh/known_hosts_podide`. A workspace recreated under the same name
   (new host key) then does not trip "REMOTE HOST IDENTIFICATION HAS
   CHANGED", and `accept-new` (trust on first use) is no longer needed.
-- To verify: whether `ssh-proxy` can renew an expired certificate before ssh
-  reads it (does ssh load `CertificateFile` before or after starting the
-  `ProxyCommand`?). Fallback: the extension/CLI renews ahead of expiry.
+- Renewal: ssh loads the certificate *before* it starts the ProxyCommand
+  (verified with OpenSSH 10.2), so `ssh-proxy` cannot renew it in time.
+  Instead the config has `Match host <prefix>--* exec "podide ssh-cert …"`:
+  ssh runs it while reading its config, only for workspace hosts, and it
+  fetches a new certificate when less than an hour is left.
+- The workspace learns its owner's principal from the claim (an env var
+  set when podide creates the claim) and writes it to the
+  `AuthorizedPrincipalsFile`; the gateway serves the CA's public key at
+  `/api/v1/ssh/user-ca`.
 
 ### 3.3 Identity: generic OIDC client
 

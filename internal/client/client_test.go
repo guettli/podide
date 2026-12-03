@@ -273,25 +273,29 @@ func TestQuotePath(t *testing.T) {
 }
 
 func TestSSHBlock(t *testing.T) {
-	got, err := SSHBlock("/bin/podide", "https://gw.example.com", "podide", "/t/tok")
+	got, err := block4("/bin/podide", "https://gw.example.com", "podide", "/t/tok")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "Host podide--*\n" +
+	want := "Match host podide--* exec \"/bin/podide ssh-cert --server https://gw.example.com --token-file /t/tok\"\n" +
+		"Host podide--*\n" +
 		"  ProxyCommand /bin/podide ssh-proxy --server https://gw.example.com --alias-prefix podide --token-file /t/tok --host-alias %n\n" +
+		"  IdentityFile /k/id_ed25519\n" +
+		"  CertificateFile /k/certs/gw-cert.pub\n" +
+		"  IdentitiesOnly yes\n" +
 		"  StrictHostKeyChecking accept-new\n" +
 		"  UserKnownHostsFile ~/.ssh/known_hosts_podide\n" +
 		"  ServerAliveInterval 30\n"
 	if got != want {
 		t.Errorf("block =\n%s\nwant\n%s", got, want)
 	}
-	if _, err := SSHBlock("podide", "https://x", "a--b", ""); err == nil {
+	if _, err := block4("podide", "https://x", "a--b", ""); err == nil {
 		t.Error("invalid prefix accepted")
 	}
-	if _, err := SSHBlock("podide", "https://x", "p", "/tmp/$(id)"); err == nil {
+	if _, err := block4("podide", "https://x", "p", "/tmp/$(id)"); err == nil {
 		t.Error("token file with $( accepted")
 	}
-	if _, err := SSHBlock("podide", "https://gw/$(id)", "p", ""); err == nil {
+	if _, err := block4("podide", "https://gw/$(id)", "p", ""); err == nil {
 		t.Error("server with $( accepted")
 	}
 }
@@ -302,9 +306,9 @@ func TestWriteSSHConfig(t *testing.T) {
 	if err := os.WriteFile(userCfg, []byte("Host *\n  User me\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	blockA1, _ := SSHBlock("podide", "https://a", "podide", "")
-	blockB, _ := SSHBlock("podide", "https://b", "b", "")
-	blockA2, _ := SSHBlock("podide", "https://a2", "podide", "")
+	blockA1, _ := block4("podide", "https://a", "podide", "")
+	blockB, _ := block4("podide", "https://b", "b", "")
+	blockA2, _ := block4("podide", "https://a2", "podide", "")
 
 	added, err := WriteSSHConfig(dir, "podide", blockA1)
 	if err != nil || !added {
@@ -369,7 +373,7 @@ func TestWriteSSHConfigFollowsSymlink(t *testing.T) {
 	if err := os.Symlink(dotfiles, link); err != nil {
 		t.Fatal(err)
 	}
-	block, _ := SSHBlock("podide", "https://a", "podide", "")
+	block, _ := block4("podide", "https://a", "podide", "")
 	if _, err := WriteSSHConfig(sshDir, "podide", block); err != nil {
 		t.Fatal(err)
 	}
@@ -446,10 +450,25 @@ func TestDialErrorSanitisesStatus(t *testing.T) {
 // TestSSHParsesBlock runs the generated block through OpenSSH's own parser.
 func TestSSHParsesBlock(t *testing.T) {
 	sshPath, err := exec.LookPath("ssh")
-	if err != nil {
-		t.Skip("no ssh")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs OpenSSH and a POSIX shell")
 	}
-	block, err := SSHBlock(`"/opt/my tools/podide"`, "https://gw.example.com:8443/podide", "podide", "/t/tok")
+	// A stand-in for podide at a path with a space: ssh must run it (Match
+	// exec) with the right arguments while reading the config.
+	dir := filepath.Join(t.TempDir(), "my tools")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tool := filepath.Join(dir, "podide")
+	ran := filepath.Join(dir, "ran")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\necho \"$@\" > '"+ran+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	command, err := quotePath(tool, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := block4(command, "https://gw.example.com:8443/podide", "podide", "/t/tok")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,8 +480,34 @@ func TestSSHParsesBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ssh -G: %v\n%s", err, out)
 	}
-	want := `proxycommand "/opt/my tools/podide" ssh-proxy --server https://gw.example.com:8443/podide --alias-prefix podide --token-file /t/tok --host-alias %n`
-	if !strings.Contains(string(out), want+"\n") {
-		t.Errorf("ssh -G output lacks\n%s\n---\n%s", want, out)
+	for _, want := range []string{
+		"proxycommand " + command + " ssh-proxy --server https://gw.example.com:8443/podide --alias-prefix podide --token-file /t/tok --host-alias %n",
+		"certificatefile /k/certs/gw-cert.pub",
+		"identitiesonly yes",
+	} {
+		if !strings.Contains(string(out), want+"\n") {
+			t.Errorf("ssh -G output lacks\n%s", want)
+		}
 	}
+	got, err := os.ReadFile(ran)
+	if err != nil {
+		t.Fatalf("Match exec did not run the tool: %v", err)
+	}
+	if want := "ssh-cert --server https://gw.example.com:8443/podide --token-file /t/tok\n"; string(got) != want {
+		t.Errorf("tool ran with %q, want %q", got, want)
+	}
+	// Another host must not run it.
+	_ = os.Remove(ran)
+	if _, err := exec.Command(sshPath, "-G", "-F", cfg, "other-host").CombinedOutput(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("Match exec ran for a host outside the prefix")
+	}
+}
+
+// block4 builds a block with fixed key and certificate paths.
+func block4(command, server, prefix, tokenFile string) (string, error) {
+	return SSHBlock(BlockOptions{Command: command, Server: server, Prefix: prefix, TokenFile: tokenFile,
+		KeyFile: "/k/id_ed25519", CertFile: "/k/certs/gw-cert.pub"})
 }
