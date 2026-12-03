@@ -40,11 +40,10 @@ func ValidWorkspace(name string) bool {
 	return workspaceRE.MatchString(name) && !strings.Contains(name, "--")
 }
 
-// ParseHostAlias returns the workspace of alias <prefix>--<workspace>.
-// ssh passes the alias as typed (%n); host names are case-insensitive, so
-// it is lowercased.
+// ParseHostAlias returns the workspace of alias <prefix>--<workspace>, as
+// ssh passes it (%n).
 func ParseHostAlias(alias, prefix string) (string, error) {
-	ws, ok := strings.CutPrefix(strings.ToLower(alias), prefix+"--")
+	ws, ok := strings.CutPrefix(alias, prefix+"--")
 	if !ok || !ValidWorkspace(ws) {
 		return "", fmt.Errorf("host alias %q is not %s--<workspace>", alias, prefix)
 	}
@@ -105,11 +104,28 @@ func Proxy(ctx context.Context, in io.Reader, out io.Writer, workspace string, o
 		_ = conn.Close()
 	}()
 	_, err = io.Copy(out, conn)
-	if err != nil && !inputDone.Load() && !errors.Is(err, io.EOF) && ctx.Err() == nil && websocket.CloseStatus(err) == -1 {
+	// A normal close arrives as io.EOF; any other close status carries the
+	// gateway's reason ("cannot reach sshd"), which ssh alone would not show.
+	if err != nil && !inputDone.Load() && !errors.Is(err, io.EOF) && ctx.Err() == nil {
+		var ce websocket.CloseError
+		if errors.As(err, &ce) {
+			return fmt.Errorf("ssh tunnel closed by the gateway (%d): %s", ce.Code, printable(ce.Reason))
+		}
 		return fmt.Errorf("ssh tunnel: %w", err)
 	}
 	return nil
 }
+
+// noRedirects refuses every redirect: one could send the token over plain
+// http or to another host.
+var noRedirects = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return errors.New("the gateway answered with a redirect; check --server")
+	},
+}
+
+// dialTimeout bounds one attempt to open the tunnel.
+const dialTimeout = 30 * time.Second
 
 // dialTunnel opens the tunnel. While the gateway answers 409
 // workspace-starting it retries for opts.StartWait; once it has seen that,
@@ -129,9 +145,12 @@ func dialTunnel(ctx context.Context, target, token string, opts ProxyOptions) (*
 	deadline := time.Now().Add(wait)
 	starting := false
 	for {
-		c, resp, err := websocket.Dial(ctx, target, &websocket.DialOptions{
+		dctx, dcancel := context.WithTimeout(ctx, dialTimeout)
+		c, resp, err := websocket.Dial(dctx, target, &websocket.DialOptions{
+			HTTPClient: noRedirects,
 			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}},
 		})
+		dcancel()
 		if err == nil {
 			return c, nil
 		}
@@ -142,7 +161,7 @@ func dialTunnel(ctx context.Context, target, token string, opts ProxyOptions) (*
 			return nil, derr
 		}
 		if !starting {
-			_, _ = fmt.Fprintln(progress, "podide: workspace is starting, waiting…")
+			_, _ = fmt.Fprintln(progress, "podide: workspace is starting, waiting...")
 			starting = true
 		}
 		select {
@@ -159,7 +178,7 @@ func dialError(resp *http.Response, err error) (string, error) {
 	if resp == nil {
 		return "", fmt.Errorf("ssh tunnel: %w", err)
 	}
-	msg, code := resp.Status, ""
+	msg, code := printable(resp.Status), ""
 	if resp.Body != nil {
 		var body struct {
 			Error string `json:"error"`
@@ -172,15 +191,4 @@ func dialError(resp *http.Response, err error) (string, error) {
 		}
 	}
 	return code, fmt.Errorf("ssh tunnel refused (%d): %s", resp.StatusCode, msg)
-}
-
-// printable drops control characters from text the server sent, so it
-// cannot drive the terminal.
-func printable(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
-			return -1
-		}
-		return r
-	}, s)
 }

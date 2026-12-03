@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -30,6 +31,16 @@ func TestParseServer(t *testing.T) {
 		{"ftp://podide.example.com", "", false},
 		{"https://user@podide.example.com", "", false},
 		{"https://podide.example.com?x=1", "", false},
+		{"https://gw.example.com/podide", "https://gw.example.com/podide", true},
+		{"https://[::1]:8443", "https://[::1]:8443", true},
+		{"https://gw/$(touch$IFS/x)", "", false},
+		{"https://gw/a%20b", "", false},
+		{"https://gw/a;b", "", false},
+		{"https://gw/a&b", "", false},
+		{"https://g;w", "", false},
+		{"https://gw/a b", "", false},
+		{"https://gw?", "", false},
+		{"https:gw", "", false},
 		{"", "", false},
 	} {
 		u, err := ParseServer(tc.in)
@@ -91,7 +102,7 @@ func TestTokenRoundTrip(t *testing.T) {
 func TestParseHostAlias(t *testing.T) {
 	for alias, want := range map[string]string{
 		"podide--ws-1":       "ws-1",
-		"Podide--WS-1":       "ws-1",
+		"Podide--WS-1":       "",
 		"podide--a":          "a",
 		"podide--":           "",
 		"podide--ws--x":      "",
@@ -231,21 +242,32 @@ func TestProxyRejectsBadWorkspace(t *testing.T) {
 	}
 }
 
-func TestQuoteCommand(t *testing.T) {
+func TestQuotePath(t *testing.T) {
 	for _, tc := range []struct {
-		exe     string
+		path    string
 		windows bool
-		want    string
+		want    string // "" means error
 	}{
 		{"/home/u/.local/bin/podide", false, "/home/u/.local/bin/podide"},
 		{"/opt/my tools/podide", false, `"/opt/my tools/podide"`},
-		{"/opt/100%/podide", false, "/opt/100%%/podide"},
 		{`C:\Users\Jane Doe\podide.exe`, true, `"C:/Users/Jane Doe/podide.exe"`},
-		{`/odd\path/podide`, false, "podide"},
-		{`/odd"path/podide`, false, "podide"},
+		{`C:\bin\podide.exe`, true, `"C:/bin/podide.exe"`},
+		{"/opt/100%/podide", false, ""},
+		{"/tmp/$(id)/podide", false, ""},
+		{"/tmp/`id`/podide", false, ""},
+		{"/tmp/a;b/podide", false, ""},
+		{`/odd\path/podide`, false, ""},
+		{`/odd"path/podide`, false, ""},
 	} {
-		if got := quoteCommand(tc.exe, tc.windows); got != tc.want {
-			t.Errorf("quoteCommand(%q) = %q, want %q", tc.exe, got, tc.want)
+		got, err := quotePath(tc.path, tc.windows)
+		if tc.want == "" {
+			if err == nil {
+				t.Errorf("quotePath(%q) = %q, want error", tc.path, got)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("quotePath(%q) = %q, %v; want %q", tc.path, got, err, tc.want)
 		}
 	}
 }
@@ -266,8 +288,11 @@ func TestSSHBlock(t *testing.T) {
 	if _, err := SSHBlock("podide", "https://x", "a--b", ""); err == nil {
 		t.Error("invalid prefix accepted")
 	}
-	if _, err := SSHBlock("podide", "https://x", "p", "/my tokens/t"); err == nil {
-		t.Error("token file with space accepted")
+	if _, err := SSHBlock("podide", "https://x", "p", "/tmp/$(id)"); err == nil {
+		t.Error("token file with $( accepted")
+	}
+	if _, err := SSHBlock("podide", "https://gw/$(id)", "p", ""); err == nil {
+		t.Error("server with $( accepted")
 	}
 }
 
@@ -321,5 +346,123 @@ func TestEnsureIncludeRecognisesAbsolutePath(t *testing.T) {
 	added, err := ensureInclude(cfg)
 	if err != nil || added {
 		t.Fatalf("added=%v err=%v", added, err)
+	}
+}
+
+func TestWriteSSHConfigFollowsSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	dir := t.TempDir()
+	dotfiles := filepath.Join(dir, "dotfiles", "sshconfig")
+	if err := os.MkdirAll(filepath.Dir(dotfiles), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dotfiles, []byte("Host *\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sshDir := filepath.Join(dir, "ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(sshDir, "config")
+	if err := os.Symlink(dotfiles, link); err != nil {
+		t.Fatal(err)
+	}
+	block, _ := SSHBlock("podide", "https://a", "podide", "")
+	if _, err := WriteSSHConfig(sshDir, "podide", block); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("~/.ssh/config is no longer a symlink: %v", err)
+	}
+	got, _ := os.ReadFile(dotfiles)
+	if !strings.HasPrefix(string(got), includeLine) {
+		t.Errorf("link target =\n%s", got)
+	}
+}
+
+func TestReplaceSectionUnterminated(t *testing.T) {
+	old := []byte("# podide begin podide\nHost podide--*\n# podide begin b\nHost b--*\n# podide end b\n")
+	if _, err := replaceSection(old, "podide", "x\n"); err == nil {
+		t.Fatal("want error for a begin marker without end")
+	}
+}
+
+func TestEnsureIncludeInsideHostBlockDoesNotCount(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(cfg, []byte("Host x\n  Include podide/config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	added, err := ensureInclude(cfg)
+	if err != nil || !added {
+		t.Fatalf("added=%v err=%v", added, err)
+	}
+}
+
+func TestProxyReportsGatewayClose(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = c.Close(websocket.StatusInternalError, "cannot reach sshd\x1b[2J")
+	}))
+	defer srv.Close()
+	inR, inW := io.Pipe()
+	defer func() { _ = inW.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := Proxy(ctx, inR, io.Discard, "ws-1", proxyOpts(t, srv.URL))
+	if err == nil || !strings.Contains(err.Error(), "(1011): cannot reach sshd[2J") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestProxyRefusesRedirect(t *testing.T) {
+	var followed atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			followed.Store(true)
+			return
+		}
+		http.Redirect(w, r, "/elsewhere", http.StatusFound)
+	}))
+	defer srv.Close()
+	err := Proxy(context.Background(), strings.NewReader(""), io.Discard, "ws-1", proxyOpts(t, srv.URL))
+	if err == nil || followed.Load() {
+		t.Fatalf("redirect followed=%v err=%v", followed.Load(), err)
+	}
+}
+
+func TestDialErrorSanitisesStatus(t *testing.T) {
+	resp := &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden \x1b]0;pwned\x07\u202e"}
+	_, err := dialError(resp, nil)
+	if strings.ContainsAny(err.Error(), "\x1b\x07\u202e") {
+		t.Fatalf("err = %q", err)
+	}
+}
+
+// TestSSHParsesBlock runs the generated block through OpenSSH's own parser.
+func TestSSHParsesBlock(t *testing.T) {
+	sshPath, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("no ssh")
+	}
+	block, err := SSHBlock(`"/opt/my tools/podide"`, "https://gw.example.com:8443/podide", "podide", "/t/tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(cfg, []byte(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(sshPath, "-G", "-F", cfg, "vscode@podide--ws-1").CombinedOutput()
+	if err != nil {
+		t.Fatalf("ssh -G: %v\n%s", err, out)
+	}
+	want := `proxycommand "/opt/my tools/podide" ssh-proxy --server https://gw.example.com:8443/podide --alias-prefix podide --token-file /t/tok --host-alias %n`
+	if !strings.Contains(string(out), want+"\n") {
+		t.Errorf("ssh -G output lacks\n%s\n---\n%s", want, out)
 	}
 }

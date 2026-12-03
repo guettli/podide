@@ -76,6 +76,11 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
   inside pods, revocation by expiry.
 - The CA private key lives in a Secret of the gateway; rotation keeps the old
   CA public key trusted for one certificate lifetime.
+- Host certificates, too: the gateway signs each workspace's host key, and
+  `config-ssh` writes `@cert-authority <prefix>--* <CA>` into
+  `~/.ssh/known_hosts_podide`. A workspace recreated under the same name
+  (new host key) then does not trip "REMOTE HOST IDENTIFICATION HAS
+  CHANGED", and `accept-new` (trust on first use) is no longer needed.
 - To verify: whether `ssh-proxy` can renew an expired certificate before ssh
   reads it (does ssh load `CertificateFile` before or after starting the
   `ProxyCommand`?). Fallback: the extension/CLI renews ahead of expiry.

@@ -31,7 +31,11 @@ func newConfigSSHCmd() *cobra.Command {
 					return err
 				}
 			}
-			block, err := client.SSHBlock(client.SelfCommand(), u.String(), prefix, tokenFile)
+			self, err := client.SelfCommand()
+			if err != nil {
+				return err
+			}
+			block, err := client.SSHBlock(self, u.String(), prefix, tokenFile)
 			if err != nil {
 				return err
 			}

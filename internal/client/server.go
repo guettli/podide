@@ -9,7 +9,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"unicode"
 )
 
 // EnvServer names the default gateway URL for every command.
@@ -18,6 +20,15 @@ const EnvServer = "PODIDE_SERVER"
 // defaultPort is the port a URL may omit, per scheme.
 var defaultPort = map[string]string{"https": "443", "http": "80"}
 
+// The server URL ends up unquoted in an ssh ProxyCommand, which a shell
+// runs, and ssh expands '%' there: allow only characters that are inert in
+// both. A host is a DNS name or IP (IPv6 in brackets), the path plain
+// segments.
+var (
+	serverHostRE = regexp.MustCompile(`^([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?$`)
+	serverPathRE = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)*$`)
+)
+
 // ParseServer validates a gateway URL and returns it without a trailing
 // slash. Tokens travel to it, so plain http is allowed only for loopback.
 func ParseServer(server string) (*url.URL, error) {
@@ -25,11 +36,14 @@ func ParseServer(server string) (*url.URL, error) {
 		return nil, fmt.Errorf("no server: pass --server or set $%s", EnvServer)
 	}
 	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(server), "/"))
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.Opaque != "" {
 		return nil, fmt.Errorf("server must be an http(s) URL, got %q", server)
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, fmt.Errorf("server URL %q must not contain user info, query or fragment", server)
+	}
+	if !serverHostRE.MatchString(u.Host) || !serverPathRE.MatchString(u.EscapedPath()) {
+		return nil, fmt.Errorf("server URL %q has characters podide does not accept (host: letters, digits, '.', '-'; path: letters, digits, '.', '_', '~', '-')", server)
 	}
 	if u.Scheme == "http" && !isLoopback(u.Hostname()) {
 		return nil, fmt.Errorf("server %s: use https; plain http is only allowed for localhost", server)
@@ -101,8 +115,15 @@ func WriteToken(path, token string) error {
 }
 
 // writeFileAtomic writes data next to path and renames it into place, so a
-// reader never sees half a file.
+// reader never sees half a file. A symlink at path is followed: the link
+// stays and its target gets the new content (dotfile managers link
+// ~/.ssh/config).
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -120,8 +141,23 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		_ = tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// printable drops control and format characters (including bidi overrides)
+// from text the server sent, so it cannot drive or disguise the terminal.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
 }
