@@ -38,11 +38,17 @@ func CertFile(u *url.URL) (string, error) {
 }
 
 // EnsureKey returns the public key of keyFile, creating an ed25519 key
-// there first if there is none.
+// there first if there is none. Concurrent calls (VS Code opens several
+// connections at once) agree on one key: the private key is put in place
+// only if none exists yet, and the .pub file is always rewritten from the
+// private key when it differs.
 func EnsureKey(keyFile string) (ssh.PublicKey, error) {
 	b, err := os.ReadFile(keyFile)
 	if errors.Is(err, os.ErrNotExist) {
-		return createKey(keyFile)
+		if err := createKey(keyFile); err != nil {
+			return nil, err
+		}
+		b, err = os.ReadFile(keyFile)
 	}
 	if err != nil {
 		return nil, err
@@ -51,31 +57,66 @@ func EnsureKey(keyFile string) (ssh.PublicKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", keyFile, err)
 	}
-	return s.PublicKey(), nil
+	pub := s.PublicKey()
+	want := ssh.MarshalAuthorizedKey(pub)
+	if have, err := os.ReadFile(keyFile + ".pub"); err != nil || !samePublicKey(have, pub) {
+		if err := writeFileAtomic(keyFile+".pub", want, 0o644); err != nil {
+			return nil, err
+		}
+	}
+	return pub, nil
 }
 
-func createKey(keyFile string) (ssh.PublicKey, error) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+func samePublicKey(line []byte, pub ssh.PublicKey) bool {
+	k, _, _, _, err := ssh.ParseAuthorizedKey(line)
+	return err == nil && string(k.Marshal()) == string(pub.Marshal())
+}
+
+// createKey writes a new private key to keyFile unless one appeared
+// meanwhile: the key is written to a temporary file and hard-linked into
+// place, which fails if keyFile exists.
+func createKey(keyFile string) error {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	host, _ := os.Hostname()
 	block, err := ssh.MarshalPrivateKey(priv, "podide@"+host)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	sp, err := ssh.NewPublicKey(pub)
+	dir := filepath.Dir(keyFile)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".id-*")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := writeFileAtomic(keyFile, pem.EncodeToMemory(block), 0o600); err != nil {
-		return nil, err
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
 	}
-	if err := writeFileAtomic(keyFile+".pub", ssh.MarshalAuthorizedKey(sp), 0o644); err != nil {
-		return nil, err
+	if _, err := tmp.Write(pem.EncodeToMemory(block)); err != nil {
+		_ = tmp.Close()
+		return err
 	}
-	return sp, nil
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Link(tmp.Name(), keyFile); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return nil
 }
+
+// ErrNoToken means there is no token to fetch a certificate with.
+var ErrNoToken = errors.New("no token: run podide login")
 
 // CertOptions configure RefreshCert.
 type CertOptions struct {
@@ -85,8 +126,10 @@ type CertOptions struct {
 	CertFile  string // "" means CertFile(Server)
 	// MinValid: a certificate valid for longer than this is kept.
 	MinValid time.Duration
-	HTTP     *http.Client
-	Now      func() time.Time
+	// Force fetches a new certificate even if the current one is valid.
+	Force bool
+	HTTP  *http.Client
+	Now   func() time.Time
 }
 
 // RefreshCert makes sure the certificate for the key is valid for at least
@@ -120,8 +163,11 @@ func RefreshCert(ctx context.Context, opts CertOptions) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if certValid(opts.CertFile, pub, now().Add(opts.MinValid)) {
+	if !opts.Force && certValid(opts.CertFile, pub, now().Add(opts.MinValid)) {
 		return false, nil
+	}
+	if _, err := os.Stat(opts.TokenFile); errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("%w (%s is missing)", ErrNoToken, opts.TokenFile)
 	}
 	token, err := ReadToken(opts.TokenFile)
 	if err != nil {
@@ -129,7 +175,8 @@ func RefreshCert(ctx context.Context, opts CertOptions) (bool, error) {
 	}
 	hc := opts.HTTP
 	if hc == nil {
-		hc = &http.Client{Timeout: 30 * time.Second, CheckRedirect: noRedirects.CheckRedirect}
+		// Short: ssh waits for this before it connects.
+		hc = &http.Client{Timeout: 10 * time.Second, CheckRedirect: noRedirects.CheckRedirect}
 	}
 	var resp struct {
 		Certificate string `json:"certificate"`

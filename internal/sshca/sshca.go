@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -53,6 +54,22 @@ func OwnerPrincipal(owner string) string {
 	return "podide-" + hex.EncodeToString(sum[:16])
 }
 
+// keyID names the owner in sshd's log: printable ASCII only (the display
+// name comes from the IdP and could carry a newline to forge log lines),
+// and short.
+func keyID(owner, displayName string) string {
+	clean := strings.Map(func(r rune) rune {
+		if r < 0x20 || r > 0x7e {
+			return -1
+		}
+		return r
+	}, fmt.Sprintf("podide %s (%s)", displayName, owner))
+	if len(clean) > 200 {
+		clean = clean[:200]
+	}
+	return clean
+}
+
 // MinKeyBits is the smallest RSA key accepted.
 const MinKeyBits = 3072
 
@@ -81,9 +98,6 @@ func (c *CA) SignUser(pub ssh.PublicKey, owner, displayName string, ttl time.Dur
 	if err := CheckKey(pub); err != nil {
 		return nil, err
 	}
-	if _, isCert := pub.(*ssh.Certificate); isCert {
-		return nil, errors.New("cannot certify a certificate")
-	}
 	serial := make([]byte, 8)
 	if _, err := rand.Read(serial); err != nil {
 		return nil, err
@@ -93,7 +107,7 @@ func (c *CA) SignUser(pub ssh.PublicKey, owner, displayName string, ttl time.Dur
 		Key:             pub,
 		Serial:          binary.BigEndian.Uint64(serial),
 		CertType:        ssh.UserCert,
-		KeyId:           fmt.Sprintf("podide %s (%s)", displayName, owner),
+		KeyId:           keyID(owner, displayName),
 		ValidPrincipals: []string{OwnerPrincipal(owner)},
 		ValidAfter:      uint64(now.Add(-5 * time.Minute).Unix()),
 		ValidBefore:     uint64(now.Add(ttl).Unix()),

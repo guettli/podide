@@ -182,6 +182,12 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
 
 ## 5. Open questions
 
+- Windows: the generated `ProxyCommand` and `Match exec` lines (always
+  quoted paths) are verified with OpenSSH on Linux only; they need a
+  smoke test with Win32-OpenSSH and VS Code.
+- CA rotation: `/api/v1/ssh/user-ca` serves one key; rotation needs the
+  old and new key trusted for one certificate lifetime.
+
 - Certificate renewal timing (see 3.2).
 - Where the CA key lives long-term (Secret vs. external KMS).
 - How a workspace picks its source repo/branch: template parameter, claim

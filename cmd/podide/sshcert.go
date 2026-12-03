@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,10 +31,13 @@ func newSSHCertCmd() *cobra.Command {
 				}
 			}
 			opts.MinValid = time.Hour
-			if force {
-				opts.MinValid = 1000 * 24 * time.Hour
-			}
+			opts.Force = force
 			fetched, err := client.RefreshCert(cmd.Context(), opts)
+			// Without a token, ssh-proxy reports it right after; saying it
+			// twice only adds noise.
+			if errors.Is(err, client.ErrNoToken) && !force {
+				return nil
+			}
 			if err != nil {
 				return err
 			}

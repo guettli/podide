@@ -64,3 +64,10 @@ func TestOwnerPrincipal(t *testing.T) {
 		t.Error("principals collide")
 	}
 }
+
+func TestKeyIDIsPrintable(t *testing.T) {
+	id := keyID("https://idp#a", "evil\nAccepted publickey for root")
+	if strings.ContainsAny(id, "\n\r") || len(id) > 200 {
+		t.Fatalf("key ID = %q", id)
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -47,9 +46,10 @@ func newLoginCmd() *cobra.Command {
 			}
 			_, _ = fmt.Fprintf(out, "\nSigned in as %s. Token written to %s.\n", res.Name, res.TokenFile)
 			if _, err := client.RefreshCert(cmd.Context(), client.CertOptions{
-				Server: u.String(), TokenFile: opts.TokenFile, MinValid: 1000 * 24 * time.Hour,
+				Server: u.String(), TokenFile: opts.TokenFile, Force: true,
 			}); err != nil {
-				return err
+				// Not fatal: the ssh config renews it before each connection.
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: no SSH certificate yet (%v); ssh will retry.\n", err)
 			}
 			if noSSHConfig {
 				return nil

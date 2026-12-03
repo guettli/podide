@@ -71,6 +71,9 @@ func run() error {
 		fmt.Println(version.Version)
 		return nil
 	}
+	if o.certTTL < 2*time.Hour {
+		return errors.New("--ssh-cert-ttl must be at least 2h: clients renew when less than an hour is left")
+	}
 	if o.caKeyFile == "" {
 		return errors.New("pass --ssh-ca-key-file: workspaces accept only certificates signed by it")
 	}

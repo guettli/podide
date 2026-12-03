@@ -5,10 +5,13 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -89,7 +92,56 @@ func TestRefreshCertNeedsToken(t *testing.T) {
 		Server: srv.URL, TokenFile: filepath.Join(dir, "missing"),
 		KeyFile: filepath.Join(dir, "id"), CertFile: filepath.Join(dir, "c"),
 	})
-	if err == nil || !strings.Contains(err.Error(), "podide login") {
+	if !errors.Is(err, ErrNoToken) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestEnsureKeyConcurrent: parallel first connections agree on one key,
+// and the .pub file matches it.
+func TestEnsureKeyConcurrent(t *testing.T) {
+	for range 5 {
+		keyFile := filepath.Join(t.TempDir(), "id_ed25519")
+		var wg sync.WaitGroup
+		pubs := make([]ssh.PublicKey, 8)
+		for i := range pubs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				p, err := EnsureKey(keyFile)
+				if err != nil {
+					t.Error(err)
+				}
+				pubs[i] = p
+			}()
+		}
+		wg.Wait()
+		for _, p := range pubs[1:] {
+			if p == nil || string(p.Marshal()) != string(pubs[0].Marshal()) {
+				t.Fatal("concurrent calls returned different keys")
+			}
+		}
+		line, err := os.ReadFile(keyFile + ".pub")
+		if err != nil || !samePublicKey(line, pubs[0]) {
+			t.Fatalf(".pub does not match the private key: %v", err)
+		}
+	}
+}
+
+func TestEnsureKeyRepairsPub(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), "id_ed25519")
+	pub, err := EnsureKey(keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile+".pub", []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGarbageGarbageGarbageGarbageGarbageGarbageGarb x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureKey(keyFile); err != nil {
+		t.Fatal(err)
+	}
+	line, _ := os.ReadFile(keyFile + ".pub")
+	if !samePublicKey(line, pub) {
+		t.Fatal(".pub not repaired")
 	}
 }
