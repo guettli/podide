@@ -26,7 +26,8 @@ import (
 
 type fakeWorkspaces map[string]*workspace.Workspace
 
-func (f fakeWorkspaces) Get(_ context.Context, name string) (*workspace.Workspace, error) {
+// Get ignores the owner, so the tests exercise the gateway's own check.
+func (f fakeWorkspaces) Get(_ context.Context, _, name string) (*workspace.Workspace, error) {
 	if name == "api-error" {
 		return nil, errors.New("etcd is down")
 	}

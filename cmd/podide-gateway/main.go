@@ -73,6 +73,9 @@ func run() error {
 		fmt.Println(version.Version)
 		return nil
 	}
+	if o.maxWorkspaces < 1 {
+		return errors.New("--max-workspaces-per-user must be at least 1")
+	}
 	if o.certTTL < 2*time.Hour {
 		return errors.New("--ssh-cert-ttl must be at least 2h: clients renew when less than an hour is left")
 	}

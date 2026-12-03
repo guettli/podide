@@ -1,13 +1,16 @@
 // Package workspace maps podide workspaces onto agent-sandbox
-// SandboxClaims: a workspace is a claim podide created, labelled as such
-// and annotated with its owner.
+// SandboxClaims. Workspace names are per owner: the claim is named
+// <name>-<owner hash>, so users cannot take or probe each other's names,
+// and the gateway always looks a workspace up by (owner, name).
 package workspace
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -28,8 +31,10 @@ const (
 	// LabelWorkspace marks the SandboxClaims podide manages; claims without
 	// it are not workspaces, whoever owns them.
 	LabelWorkspace = Domain + "/workspace"
+	// LabelName is the workspace's name as its owner sees it.
+	LabelName = Domain + "/name"
 	// AnnotationOwner names the workspace's owner: "<issuer>#<subject>" of
-	// the OIDC identity that created it.
+	// the OIDC identity that created it. It is what access checks use.
 	AnnotationOwner = Domain + "/owner"
 	// LabelOwnerPrincipal carries the owner's SSH principal, a label-safe
 	// hash of the owner, so a user's workspaces can be listed by selector.
@@ -38,29 +43,52 @@ const (
 	// from; AnnotationDescription describes one for them.
 	LabelEnabled          = Domain + "/enabled"
 	AnnotationDescription = Domain + "/description"
-	// EnvPrincipals is the env var that tells the workspace's sshd which
-	// certificate principal to accept (its AuthorizedPrincipalsFile). The
-	// SandboxTemplate must allow it: envVarsInjectionPolicy: Allowed.
+	// EnvPrincipals tells the workspace's sshd which certificate principal
+	// to accept (its AuthorizedPrincipalsFile).
 	EnvPrincipals = "PODIDE_SSH_PRINCIPALS"
 )
 
 var (
-	// ErrExists is returned when a workspace name is taken.
+	// ErrNotFound is returned for a name that is not one of the owner's
+	// workspaces.
+	ErrNotFound = errors.New("workspace not found")
+	// ErrExists is returned when the owner already has a workspace of that
+	// name (possibly one still being deleted).
 	ErrExists = errors.New("workspace name is taken")
 	// ErrUnknownEnvironment is returned for a pool that does not exist or
 	// is not offered.
 	ErrUnknownEnvironment = errors.New("unknown environment")
+	// ErrEnvironmentUnusable is returned for an offered pool whose template
+	// would reject the workspace (see checkTemplate).
+	ErrEnvironmentUnusable = errors.New("environment is not set up for podide")
 )
 
-// ErrNotFound is returned for a name that is not a podide workspace.
-var ErrNotFound = errors.New("workspace not found")
+// nameRE: a DNS label that starts with a letter (it becomes part of
+// Service names), short enough for the suffix and the names agent-sandbox
+// derives, without "--" (the ssh alias separator).
+var nameRE = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$`)
+
+// ValidName reports whether n can name a workspace.
+func ValidName(n string) bool { return nameRE.MatchString(n) && !strings.Contains(n, "--") }
+
+var dnsNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
+
+// ClaimName is the SandboxClaim of owner's workspace name.
+func ClaimName(owner, name string) string {
+	return name + "-" + strings.TrimPrefix(sshca.OwnerPrincipal(owner), "podide-")[:8]
+}
 
 // Workspace is the gateway's view of one SandboxClaim.
 type Workspace struct {
-	Name        string
+	Name        string // as the owner sees it
+	ClaimName   string
+	UID         types.UID
 	Owner       string
 	Environment string // the SandboxWarmPool it was claimed from
 	Created     time.Time
+	// Deleting is true once deletion started; the name stays taken until
+	// its pod and volumes are gone.
+	Deleting bool
 	// Ready is true when the claim's Ready condition is True and it reports
 	// a Pod IP; PodIP is then where the sshd listens.
 	Ready  bool
@@ -80,32 +108,42 @@ func Scheme() (*runtime.Scheme, error) {
 	return s, nil
 }
 
-// Store reads workspaces from one namespace.
+// Store keeps workspaces in one namespace.
 type Store struct {
 	Client    client.Client
 	Namespace string
 }
 
-// Get returns workspace name. A missing claim, or one podide did not
-// create, is ErrNotFound.
-func (s *Store) Get(ctx context.Context, name string) (*Workspace, error) {
+// Get returns owner's workspace name. Anything else (missing, not
+// podide's, another owner's) is ErrNotFound.
+func (s *Store) Get(ctx context.Context, owner, name string) (*Workspace, error) {
+	if !ValidName(name) || owner == "" {
+		return nil, ErrNotFound
+	}
 	var c extv1beta1.SandboxClaim
-	err := s.Client.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: name}, &c)
+	err := s.Client.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: ClaimName(owner, name)}, &c)
 	if apierrors.IsNotFound(err) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get SandboxClaim %s/%s: %w", s.Namespace, name, err)
+		return nil, fmt.Errorf("get SandboxClaim %s/%s: %w", s.Namespace, ClaimName(owner, name), err)
 	}
-	if c.Labels[LabelWorkspace] != "true" {
+	w, ok := fromClaim(&c)
+	if !ok || w.Owner != owner || w.Name != name {
 		return nil, ErrNotFound
 	}
-	w := fromClaim(&c)
 	return &w, nil
 }
 
-func fromClaim(c *extv1beta1.SandboxClaim) Workspace {
-	w := Workspace{Name: c.Name, Owner: c.Annotations[AnnotationOwner], Environment: c.Spec.WarmPoolRef.Name, Created: c.CreationTimestamp.Time}
+// fromClaim converts a claim; false when it is not a podide workspace.
+func fromClaim(c *extv1beta1.SandboxClaim) (Workspace, bool) {
+	if c.Labels[LabelWorkspace] != "true" || c.Annotations[AnnotationOwner] == "" {
+		return Workspace{}, false
+	}
+	w := Workspace{
+		Name: c.Labels[LabelName], ClaimName: c.Name, UID: c.UID, Owner: c.Annotations[AnnotationOwner],
+		Environment: c.Spec.WarmPoolRef.Name, Created: c.CreationTimestamp.Time, Deleting: c.DeletionTimestamp != nil,
+	}
 	cond := meta.FindStatusCondition(c.Status.Conditions, "Ready")
 	if cond != nil && cond.Status != metav1.ConditionTrue {
 		w.Reason = cond.Reason
@@ -113,11 +151,11 @@ func fromClaim(c *extv1beta1.SandboxClaim) Workspace {
 			w.Reason += ": " + cond.Message
 		}
 	}
-	if cond != nil && cond.Status == metav1.ConditionTrue && len(c.Status.SandboxStatus.PodIPs) > 0 {
+	if cond != nil && cond.Status == metav1.ConditionTrue && len(c.Status.SandboxStatus.PodIPs) > 0 && !w.Deleting {
 		w.Ready = true
 		w.PodIP = c.Status.SandboxStatus.PodIPs[0]
 	}
-	return w
+	return w, true
 }
 
 // Environment is a SandboxWarmPool users may create workspaces from.
@@ -149,8 +187,8 @@ func (s *Store) List(ctx context.Context, owner string) ([]Workspace, error) {
 	}
 	out := make([]Workspace, 0, len(claims.Items))
 	for i := range claims.Items {
-		// The label is a hash; the annotation is the identity.
-		if w := fromClaim(&claims.Items[i]); w.Owner == owner {
+		// The label is only a filter; the annotation is the identity.
+		if w, ok := fromClaim(&claims.Items[i]); ok && w.Owner == owner {
 			out = append(out, w)
 		}
 	}
@@ -158,8 +196,39 @@ func (s *Store) List(ctx context.Context, owner string) ([]Workspace, error) {
 	return out, nil
 }
 
-// Create claims a workspace named name from environment for owner.
+// checkTemplate refuses a template that would reject the claim's env
+// (agent-sandbox's default policy is Disallowed), so the user gets an
+// error now instead of a workspace that never starts.
+func checkTemplate(t *extv1beta1.SandboxTemplate) error {
+	policy := t.Spec.EnvVarsInjectionPolicy
+	if policy != extv1beta1.EnvVarsInjectionPolicyAllowed && policy != extv1beta1.EnvVarsInjectionPolicyOverrides {
+		return fmt.Errorf("%w: SandboxTemplate %s needs envVarsInjectionPolicy Allowed or Overrides", ErrEnvironmentUnusable, t.Name)
+	}
+	cs := t.Spec.PodTemplate.Spec.Containers
+	if len(cs) == 0 {
+		return fmt.Errorf("%w: SandboxTemplate %s has no containers", ErrEnvironmentUnusable, t.Name)
+	}
+	if policy == extv1beta1.EnvVarsInjectionPolicyAllowed {
+		if len(cs[0].EnvFrom) > 0 {
+			return fmt.Errorf("%w: container %s of SandboxTemplate %s uses envFrom, which policy Allowed rejects", ErrEnvironmentUnusable, cs[0].Name, t.Name)
+		}
+		for _, e := range cs[0].Env {
+			if e.Name == EnvPrincipals {
+				return fmt.Errorf("%w: SandboxTemplate %s sets %s itself", ErrEnvironmentUnusable, t.Name, EnvPrincipals)
+			}
+		}
+	}
+	return nil
+}
+
+// Create claims workspace name from environment for owner.
 func (s *Store) Create(ctx context.Context, name, environment, owner string) (*Workspace, error) {
+	if !ValidName(name) || owner == "" {
+		return nil, fmt.Errorf("invalid workspace name %q", name)
+	}
+	if !dnsNameRE.MatchString(environment) {
+		return nil, ErrUnknownEnvironment
+	}
 	var pool extv1beta1.SandboxWarmPool
 	err := s.Client.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: environment}, &pool)
 	if apierrors.IsNotFound(err) || (err == nil && pool.Labels[LabelEnabled] != "true") {
@@ -168,12 +237,22 @@ func (s *Store) Create(ctx context.Context, name, environment, owner string) (*W
 	if err != nil {
 		return nil, fmt.Errorf("get SandboxWarmPool %s: %w", environment, err)
 	}
+	var tmpl extv1beta1.SandboxTemplate
+	if err := s.Client.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: pool.Spec.TemplateRef.Name}, &tmpl); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("%w: SandboxTemplate %s is missing", ErrEnvironmentUnusable, pool.Spec.TemplateRef.Name)
+		}
+		return nil, fmt.Errorf("get SandboxTemplate %s: %w", pool.Spec.TemplateRef.Name, err)
+	}
+	if err := checkTemplate(&tmpl); err != nil {
+		return nil, err
+	}
 	principal := sshca.OwnerPrincipal(owner)
 	c := &extv1beta1.SandboxClaim{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        name,
+			Name:        ClaimName(owner, name),
 			Namespace:   s.Namespace,
-			Labels:      map[string]string{LabelWorkspace: "true", LabelOwnerPrincipal: principal},
+			Labels:      map[string]string{LabelWorkspace: "true", LabelName: name, LabelOwnerPrincipal: principal},
 			Annotations: map[string]string{AnnotationOwner: owner},
 		},
 		Spec: extv1beta1.SandboxClaimSpec{
@@ -185,21 +264,23 @@ func (s *Store) Create(ctx context.Context, name, environment, owner string) (*W
 		if apierrors.IsAlreadyExists(err) {
 			return nil, ErrExists
 		}
-		return nil, fmt.Errorf("create SandboxClaim %s: %w", name, err)
+		return nil, fmt.Errorf("create SandboxClaim %s: %w", c.Name, err)
 	}
-	w := fromClaim(c)
+	w, _ := fromClaim(c)
 	return &w, nil
 }
 
-// Delete deletes workspace name; the caller has checked the owner.
-func (s *Store) Delete(ctx context.Context, name string) error {
-	c := &extv1beta1.SandboxClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.Namespace}}
-	err := s.Client.Delete(ctx, c)
-	if apierrors.IsNotFound(err) {
+// Delete deletes w, but only the very claim w was read from (UID
+// precondition), and in the foreground: the claim, and so the name, stays
+// until its Sandbox, Pod and volumes are gone.
+func (s *Store) Delete(ctx context.Context, w *Workspace) error {
+	c := &extv1beta1.SandboxClaim{ObjectMeta: metav1.ObjectMeta{Name: w.ClaimName, Namespace: s.Namespace}}
+	err := s.Client.Delete(ctx, c, client.Preconditions{UID: &w.UID}, client.PropagationPolicy(metav1.DeletePropagationForeground))
+	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
 		return ErrNotFound
 	}
 	if err != nil {
-		return fmt.Errorf("delete SandboxClaim %s: %w", name, err)
+		return fmt.Errorf("delete SandboxClaim %s: %w", w.ClaimName, err)
 	}
 	return nil
 }

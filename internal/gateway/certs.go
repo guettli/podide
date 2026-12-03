@@ -30,9 +30,8 @@ type certResponse struct {
 
 // signCert certifies the caller's public key for their own principal.
 func (g *Gateway) signCert(w http.ResponseWriter, r *http.Request) {
-	p, err := g.cfg.Auth.Authenticate(r)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "missing or invalid token; run podide login", "unauthenticated")
+	p, ok := g.authenticate(w, r)
+	if !ok {
 		return
 	}
 	var req certRequest

@@ -8,8 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"regexp"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/guettli/podide/internal/workspace"
@@ -17,22 +16,24 @@ import (
 
 // Manager creates, lists and deletes workspaces.
 type Manager interface {
-	Get(ctx context.Context, name string) (*workspace.Workspace, error)
+	Get(ctx context.Context, owner, name string) (*workspace.Workspace, error)
 	List(ctx context.Context, owner string) ([]workspace.Workspace, error)
 	Create(ctx context.Context, name, environment, owner string) (*workspace.Workspace, error)
-	Delete(ctx context.Context, name string) error
+	Delete(ctx context.Context, w *workspace.Workspace) error
 	Environments(ctx context.Context) ([]workspace.Environment, error)
 }
 
 // DefaultMaxWorkspaces is how many workspaces one owner may have.
 const DefaultMaxWorkspaces = 5
 
-// workspaceNameRE: a DNS label short enough for the names agent-sandbox
-// derives from it, without "--" (the ssh alias separator).
-var workspaceNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
+// ownerLocks serialises one owner's creates, so parallel requests cannot
+// all pass the limit check. (One gateway replica; see PLAN.)
+type ownerLocks struct{ m sync.Map }
 
-func validWorkspaceName(n string) bool {
-	return workspaceNameRE.MatchString(n) && !strings.Contains(n, "--")
+func (l *ownerLocks) lock(owner string) func() {
+	mu, _ := l.m.LoadOrStore(owner, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	return mu.(*sync.Mutex).Unlock
 }
 
 func randomWorkspaceName() string {
@@ -51,12 +52,13 @@ type apiWorkspace struct {
 	Name        string    `json:"name"`
 	Environment string    `json:"environment"`
 	Ready       bool      `json:"ready"`
+	Deleting    bool      `json:"deleting,omitempty"`
 	Reason      string    `json:"reason,omitempty"`
 	Created     time.Time `json:"created"`
 }
 
 func toAPI(w workspace.Workspace) apiWorkspace {
-	return apiWorkspace{Name: w.Name, Environment: w.Environment, Ready: w.Ready, Reason: w.Reason, Created: w.Created}
+	return apiWorkspace{Name: w.Name, Environment: w.Environment, Ready: w.Ready, Deleting: w.Deleting, Reason: w.Reason, Created: w.Created}
 }
 
 type apiEnvironment struct {
@@ -71,15 +73,12 @@ func (g *Gateway) registerAPI() {
 	g.mux.HandleFunc("DELETE /api/v1/workspaces/{name}", g.authed(g.deleteWorkspace))
 }
 
-// authed answers 401 unless the request carries a valid bearer token.
+// authed runs h for requests with a valid bearer token.
 func (g *Gateway) authed(h func(http.ResponseWriter, *http.Request, Principal)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		p, err := g.cfg.Auth.Authenticate(r)
-		if err != nil {
-			writeError(w, http.StatusUnauthorized, "missing or invalid token; run podide login", "unauthenticated")
-			return
+		if p, ok := g.authenticate(w, r); ok {
+			h(w, r, p)
 		}
-		h(w, r, p)
 	}
 }
 
@@ -129,10 +128,11 @@ func (g *Gateway) createWorkspace(w http.ResponseWriter, r *http.Request, p Prin
 	if generated {
 		req.Name = randomWorkspaceName()
 	}
-	if !validWorkspaceName(req.Name) {
-		writeError(w, http.StatusBadRequest, "a workspace name has 1-40 lowercase letters, digits and single dashes, and starts and ends with a letter or digit", "invalid-name")
+	if !workspace.ValidName(req.Name) {
+		writeError(w, http.StatusBadRequest, "a workspace name has 1-40 lowercase letters, digits and single dashes, starts with a letter and ends with a letter or digit", "invalid-name")
 		return
 	}
+	defer g.createLocks.lock(p.Owner)()
 	existing, err := g.cfg.Manager.List(r.Context(), p.Owner)
 	if err != nil {
 		g.backendError(w, r, "list workspaces", err)
@@ -149,10 +149,14 @@ func (g *Gateway) createWorkspace(w http.ResponseWriter, r *http.Request, p Prin
 	}
 	switch {
 	case errors.Is(err, workspace.ErrUnknownEnvironment):
-		writeError(w, http.StatusBadRequest, "unknown environment "+req.Environment+"; see podide environments", "unknown-environment")
+		writeError(w, http.StatusBadRequest, "unknown environment; see podide environments", "unknown-environment")
+		return
+	case errors.Is(err, workspace.ErrEnvironmentUnusable):
+		slog.ErrorContext(r.Context(), "environment misconfigured", "environment", req.Environment, "err", err)
+		writeError(w, http.StatusConflict, "environment "+req.Environment+" is not set up for podide; tell the administrator (details in the gateway log)", "environment-unusable")
 		return
 	case errors.Is(err, workspace.ErrExists):
-		writeError(w, http.StatusConflict, "the name "+req.Name+" is taken; choose another", "name-taken")
+		writeError(w, http.StatusConflict, "you already have a workspace named "+req.Name+" (it may still be being deleted)", "name-taken")
 		return
 	case err != nil:
 		g.backendError(w, r, "create workspace", err)
@@ -164,7 +168,7 @@ func (g *Gateway) createWorkspace(w http.ResponseWriter, r *http.Request, p Prin
 
 func (g *Gateway) deleteWorkspace(w http.ResponseWriter, r *http.Request, p Principal) {
 	name := r.PathValue("name")
-	ws, err := g.cfg.Manager.Get(r.Context(), name)
+	ws, err := g.cfg.Manager.Get(r.Context(), p.Owner, name)
 	switch {
 	case errors.Is(err, workspace.ErrNotFound), err == nil && ws.Owner != p.Owner:
 		writeError(w, http.StatusNotFound, "workspace "+name+" not found", "workspace-not-found")
@@ -172,8 +176,11 @@ func (g *Gateway) deleteWorkspace(w http.ResponseWriter, r *http.Request, p Prin
 	case err != nil:
 		g.backendError(w, r, "get workspace", err)
 		return
+	case ws.Deleting:
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
-	if err := g.cfg.Manager.Delete(r.Context(), name); err != nil && !errors.Is(err, workspace.ErrNotFound) {
+	if err := g.cfg.Manager.Delete(r.Context(), ws); err != nil && !errors.Is(err, workspace.ErrNotFound) {
 		g.backendError(w, r, "delete workspace", err)
 		return
 	}

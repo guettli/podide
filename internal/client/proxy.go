@@ -25,7 +25,8 @@ const defaultStartWait = 3 * time.Minute
 
 var (
 	aliasPrefixRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
-	workspaceRE   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	// Must match the gateway's rule (workspace.ValidName).
+	workspaceRE = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$`)
 )
 
 // ValidAliasPrefix reports whether p can start a host alias: lowercase host
@@ -34,8 +35,9 @@ func ValidAliasPrefix(p string) bool {
 	return aliasPrefixRE.MatchString(p) && !strings.Contains(p, "--")
 }
 
-// ValidWorkspace reports whether name is a workspace name: a DNS label
-// without "--", so it never clashes with the alias separator.
+// ValidWorkspace reports whether name is a workspace name: a DNS label of
+// at most 40 characters that starts with a letter, without "--", so it
+// never clashes with the alias separator.
 func ValidWorkspace(name string) bool {
 	return workspaceRE.MatchString(name) && !strings.Contains(name, "--")
 }

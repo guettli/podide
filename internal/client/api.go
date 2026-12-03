@@ -47,6 +47,7 @@ type Workspace struct {
 	Name        string    `json:"name"`
 	Environment string    `json:"environment"`
 	Ready       bool      `json:"ready"`
+	Deleting    bool      `json:"deleting"`
 	Reason      string    `json:"reason"`
 	Created     time.Time `json:"created"`
 }
