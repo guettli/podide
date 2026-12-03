@@ -36,6 +36,12 @@ repos:
         entry: shellcheck
         language: system
         types: [shell]
+      - id: goreleaser-check
+        name: goreleaser check
+        entry: goreleaser check
+        language: system
+        files: ^\.goreleaser\.yaml$
+        pass_filenames: false
       - id: go-test
         name: go test
         # Strip the GIT_* variables git exports to hooks, so tests that run

@@ -7,6 +7,15 @@ developers need no open SSH port and no cluster credentials.
 
 Status: early development. See [PLAN.md](PLAN.md).
 
+## Install
+
+```sh
+mise use -g github:guettli/podide   # or download from GitHub releases
+```
+
+The gateway image is `ghcr.io/guettli/podide-gateway`, the workspace sshd
+feature `ghcr.io/guettli/podide/sshd` ([notes](features/src/sshd/NOTES.md)).
+
 ## Client
 
 ```sh
@@ -30,4 +39,8 @@ provider, check the code and approve. The token lands in
 mise install      # go, golangci-lint, prek
 mise run setup    # install the git hook
 mise run check    # run every check CI runs
+mise run snapshot # build release artifacts into dist/
 ```
+
+Release: push a tag `vX.Y.Z`; the release workflow publishes the binaries,
+the gateway image and the sshd feature.
