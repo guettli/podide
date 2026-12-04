@@ -148,7 +148,8 @@ func TestWorkspacesPage(t *testing.T) {
 	e := newPageEnv(t, &pageManager{
 		list: []workspace.Workspace{
 			{Owner: "https://idp#alice", Name: "dev", Environment: "debian", Ready: true, SSHUser: "vscode", Folder: "/workspaces"},
-			{Owner: "https://idp#alice", Name: "new", Environment: "debian", Reason: "<b>pulling</b>: " + strings.Repeat("x", 200)},
+			{Owner: "https://idp#alice", Name: "nouser", Environment: "debian", Ready: true},
+			{Owner: "https://idp#alice", Name: "new", Environment: "debian", SSHUser: "vscode", Reason: "<b>pulling</b>: " + strings.Repeat("x", 200)},
 			{Owner: "https://idp#alice", Name: "old", Environment: "debian", Deleting: true},
 			{Owner: "https://idp#bob", Name: "bobs", Environment: "debian", Ready: true},
 		},
@@ -165,8 +166,8 @@ func TestWorkspacesPage(t *testing.T) {
 	links := html.UnescapeString(page)
 	for _, want := range []string{
 		`href="vscode://vscode-remote/ssh-remote+vscode@` + p + `--dev/workspaces"`,
-		// No user or folder: Remote-SSH's default user, the root folder.
-		`href="vscode://vscode-remote/ssh-remote+` + p + `--new/"`,
+		// No folder: the root folder.
+		`href="vscode://vscode-remote/ssh-remote+vscode@` + p + `--new/"`,
 	} {
 		if !strings.Contains(links, want) {
 			t.Errorf("page lacks %s:\n%s", want, page)
@@ -182,7 +183,10 @@ func TestWorkspacesPage(t *testing.T) {
 			t.Errorf("page lacks %s:\n%s", want, page)
 		}
 	}
-	for _, bad := range []string{"--old/", "bobs", "<b>pulling", strings.Repeat("x", 80), "ZgotmplZ"} {
+	if !strings.Contains(page, "does not say which user") {
+		t.Errorf("no note for a workspace without user:\n%s", page)
+	}
+	for _, bad := range []string{"--old/", "--nouser/", "bobs", "<b>pulling", strings.Repeat("x", 80), "ZgotmplZ"} {
 		if strings.Contains(page, bad) {
 			t.Errorf("page contains %q:\n%s", bad, page)
 		}
@@ -213,7 +217,8 @@ func TestWorkspacesPageCreateAndDelete(t *testing.T) {
 		{"taken", url.Values{"csrf": {csrf}, "environment": {"debian"}, "name": {"mine"}}},
 	} {
 		resp, page := e.post(t, "/workspaces", tc.form, "")
-		if resp.code < 400 || !strings.Contains(page, `class="err"`) || strings.Contains(page, "<b>") {
+		if resp.code < 400 || !strings.Contains(page, `class="err"`) || strings.Contains(page, "<b>") ||
+			!strings.Contains(page, `name="name" value="`+html.EscapeString(tc.form.Get("name"))+`"`) {
 			t.Errorf("%s: %d\n%s", tc.name, resp.code, page)
 		}
 	}

@@ -34,7 +34,13 @@ writes a `Host <host>--*` block to `~/.ssh/podide/config` and adds
 `ProxyCommand` runs `podide ssh-proxy`, which tunnels ssh through the gateway
 (HTTPS/WebSocket). VS Code Remote-SSH uses the same host alias. The alias
 prefix is the gateway's host name (`--alias-prefix` overrides it), so
-several gateways do not clash.
+several gateways do not clash. (Before v0.4.0 it was `podide`: old
+`podide--*` blocks in `~/.ssh/podide/config` keep working; delete them
+when you no longer need them.)
+
+A workspace page link opens the environment's folder (the `folder`
+annotation, or `/`) as the environment's user (the `ssh-user`
+annotation); without that annotation the page shows no link.
 
 `login`, `environments` and `workspace list|create` take `--json` for tools
 such as the VS Code extension; `login --json` prints the code as one JSON

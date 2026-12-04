@@ -22,13 +22,14 @@ type workspacesData struct {
 	Workspaces                 []workspaceRow
 	Environments               []workspace.Environment
 	Confirm                    string // a workspace whose deletion awaits confirmation
+	Name, Environment          string // the create form's input, kept after an error
 }
 
 type workspaceRow struct {
 	Name, Environment, Status string
 	SSH                       string       // ssh destination, e.g. vscode@podide.example.com--dev
-	Open                      template.URL // empty while it is being deleted
-	Deleting                  bool
+	Open                      template.URL // empty while it is being deleted or without a login user
+	Deleting, NoUser          bool
 }
 
 var workspacesTmpl = template.Must(template.New("workspaces").Parse(pageHead + `
@@ -45,13 +46,13 @@ var workspacesTmpl = template.Must(template.New("workspaces").Parse(pageHead + `
 {{range .Workspaces}}<tr><td><code>{{.Name}}</code></td><td>{{.Environment}}</td><td>{{.Status}}</td>
 <td>{{if .Open}}<a href="{{.Open}}">Open in VS Code</a>{{end}}
 {{if not .Deleting}}<form class="inline" method="post" action="/workspaces/{{.Name}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button>Delete</button></form>{{end}}</td></tr>
-{{if not .Deleting}}<tr><td></td><td colspan="3" class="muted">ssh {{.SSH}}</td></tr>{{end}}
+{{if not .Deleting}}<tr><td></td><td colspan="3" class="muted">{{if .NoUser}}The environment does not say which user to log in as: ssh &lt;user&gt;@{{.SSH}}{{else}}ssh {{.SSH}}{{end}}</td></tr>{{end}}
 {{end}}</table>{{else}}<p>You have no workspaces yet.</p>{{end}}
 {{if .Environments}}<h2>New workspace</h2>
 <form method="post" action="/workspaces">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
-<p><label>Environment <select name="environment">{{range .Environments}}<option value="{{.Name}}">{{.Name}}{{if .Description}} – {{.Description}}{{end}}</option>{{end}}</select></label>
-<label>Name <input name="name" placeholder="random" size="14" pattern="[a-z]([a-z0-9\-]{0,38}[a-z0-9])?"></label>
+<p><label>Environment <select name="environment">{{range .Environments}}<option value="{{.Name}}"{{if eq .Name $.Environment}} selected{{end}}>{{.Name}}{{if .Description}} – {{.Description}}{{end}}</option>{{end}}</select></label>
+<label>Name <input name="name" value="{{.Name}}" placeholder="random" size="14" pattern="[a-z]([a-z0-9\-]{0,38}[a-z0-9])?"></label>
 <button>Create</button></p>
 </form>{{end}}
 <h2>Set up your computer once</h2>
@@ -69,8 +70,8 @@ extension in VS Code.</li>
 </body></html>
 `))
 
-// remoteLink opens folder on sshHost ([user@]<prefix>--<name>) in VS Code
-// through Remote-SSH. Every part is checked: the name by
+// remoteLink opens folder on sshHost (<user>@<prefix>--<name>) in VS Code
+// through Remote-SSH; without a folder it opens "/". Every part is checked: the name by
 // workspace.ValidName, user and folder when the workspace package reads
 // them from the claim, the prefix by AliasPrefix.
 func remoteLink(sshHost, folder string) template.URL {
@@ -97,23 +98,28 @@ func (wb *web) workspacesData(ctx context.Context, s session) (workspacesData, e
 	}
 	d.Environments = envs
 	for _, ws := range list {
+		// Without a user, Remote-SSH would log in as the local user, which
+		// rarely exists in the image: no link then.
 		host := prefix + "--" + ws.Name
+		row := workspaceRow{Name: ws.Name, Environment: ws.Environment, SSH: host, Deleting: ws.Deleting, NoUser: ws.SSHUser == ""}
 		if ws.SSHUser != "" {
 			host = ws.SSHUser + "@" + host
+			row.SSH = host
 		}
-		row := workspaceRow{Name: ws.Name, Environment: ws.Environment, SSH: host, Deleting: ws.Deleting}
 		switch {
 		case ws.Deleting:
 			row.Status = "deleting"
 		case ws.Ready:
 			row.Status = "ready"
-			row.Open = remoteLink(host, ws.Folder)
 		default:
 			row.Status = "starting"
 			if ws.Reason != "" {
 				row.Status += " (" + shorten(ws.Reason, 80) + ")"
 			}
-			// ssh-proxy waits while the workspace starts.
+		}
+		// ssh-proxy waits while a workspace starts, so starting ones get a
+		// link, too.
+		if !ws.Deleting && !row.NoUser {
 			row.Open = remoteLink(host, ws.Folder)
 		}
 		d.Workspaces = append(d.Workspaces, row)
@@ -121,8 +127,9 @@ func (wb *web) workspacesData(ctx context.Context, s session) (workspacesData, e
 	return d, nil
 }
 
-// showWorkspaces renders the page, with errMsg or msg on top.
-func (wb *web) showWorkspaces(w http.ResponseWriter, r *http.Request, s session, status int, errMsg, msg string) {
+// showWorkspaces renders the page, with errMsg or msg on top; keep fills
+// the create form.
+func (wb *web) showWorkspaces(w http.ResponseWriter, r *http.Request, s session, status int, errMsg, msg string, keep ...string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	d, err := wb.workspacesData(ctx, s)
@@ -132,6 +139,9 @@ func (wb *web) showWorkspaces(w http.ResponseWriter, r *http.Request, s session,
 		return
 	}
 	d.Error, d.Message = errMsg, msg
+	if len(keep) == 2 {
+		d.Name, d.Environment = keep[0], keep[1]
+	}
 	render(w, status, workspacesTmpl, d)
 }
 
@@ -174,9 +184,10 @@ func (wb *web) workspacesCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	ws, e := wb.gw.create(ctx, s.Owner, r.PostFormValue("name"), r.PostFormValue("environment"))
+	name, env := r.PostFormValue("name"), r.PostFormValue("environment")
+	ws, e := wb.gw.create(ctx, s.Owner, name, env)
 	if e != nil {
-		wb.showWorkspaces(w, r, s, e.status, e.msg, "")
+		wb.showWorkspaces(w, r, s, e.status, e.msg, "", name, env)
 		return
 	}
 	// Redirect, so a reload does not post again.
