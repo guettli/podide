@@ -22,8 +22,12 @@ jobs:
       # Release only what passes the same checks as CI.
       - name: openssh-server
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openssh-server
+      # The extension's checks run in the extension job, without this
+      # job's write tokens.
       - name: check
         run: mise run check
+        env:
+          SKIP: extension
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -38,6 +42,96 @@ jobs:
       - uses: actions/attest-build-provenance@v4
         with:
           subject-checksums: dist/checksums.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: checksums
+          path: dist/checksums.txt
+
+  # The VS Code extension carries this release's version and the CLI
+  # archives' checksums, and downloads the CLI from this release. Its npm
+  # dev dependencies run here, with a read-only token and no install
+  # scripts; the release jobs above and below run no npm code.
+  # Prereleases get none: the Marketplace has no semver prereleases.
+  extension:
+    needs: goreleaser
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v3
+        with:
+          install_args: node
+      - uses: actions/download-artifact@v8
+        with:
+          name: checksums
+          path: dist
+      - name: package
+        working-directory: extension
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          npm ci --ignore-scripts --no-audit --no-fund
+          node scripts/cli-release.mjs "$version" ../dist/checksums.txt
+          npm version --no-git-tag-version "$version"
+          npm run check
+          npm run package -- --out "../dist/podide-$version.vsix"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vsix
+          path: dist/podide-*.vsix
+
+  extension-release:
+    needs: extension
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: vsix
+          path: dist
+      - name: upload
+        run: gh release upload "$GITHUB_REF_NAME" dist/podide-*.vsix --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/podide-*.vsix
+
+  # Publishing needs the publisher's tokens; without them the .vsix on the
+  # GitHub release is the way to install. A failure here (e.g. a missing
+  # Open VSX namespace) does not undo the release.
+  extension-publish:
+    needs: extension-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v3
+        with:
+          install_args: node
+      - uses: actions/download-artifact@v8
+        with:
+          name: vsix
+          path: dist
+      - name: publish
+        working-directory: extension
+        run: |
+          vsix="$(ls ../dist/podide-*.vsix)"
+          npm ci --ignore-scripts --no-audit --no-fund
+          if [ -n "$VSCE_PAT" ]; then npx vsce publish --packagePath "$vsix"; else echo "VSCE_PAT not set: not publishing to the VS Code Marketplace"; fi
+          if [ -n "$OVSX_PAT" ]; then npx ovsx publish "$vsix"; else echo "OVSX_PAT not set: not publishing to Open VSX"; fi
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
 
   feature:
     # Prereleases (v1.2.0-rc.1) do not publish the feature.

@@ -39,10 +39,18 @@ line and the result as another. With `--json`, stdout carries only JSON;
 on failure podide prints the error to stderr and exits non-zero: 3 means
 "run podide login" (no token, or the gateway rejected it), 1 anything else.
 
+## VS Code
+
+The extension `podide.podide` ([extension/](extension/README.md)) does the
+above from a link or the command palette: it installs the CLI, runs the
+login (it opens the browser) and opens the workspace with Remote-SSH.
+Until it is on the Marketplace, install the `.vsix` from a GitHub release
+(Extensions view, `…` menu, *Install from VSIX…*).
+
 ## Development
 
 ```sh
-mise install      # go, golangci-lint, prek
+mise install      # go, node, golangci-lint, prek
 mise run setup    # install the git hook
 mise run check    # run every check CI runs
 mise run snapshot # build release artifacts into dist/
@@ -50,7 +58,9 @@ mise run snapshot # build release artifacts into dist/
 
 Release: `git tag vX.Y.Z && git push origin vX.Y.Z` on a commit of main;
 the release workflow runs the checks and publishes the binaries (with build
-provenance), the gateway image and the sshd feature. After the very first
+provenance), the gateway image, the sshd feature and the VS Code extension
+(`.vsix` on the release; to the Marketplace and Open VSX when the
+repository secrets `VSCE_PAT` and `OVSX_PAT` are set). After the very first
 release, set both ghcr packages (`podide-gateway` and `podide/sshd`) to
 public in their package settings: new packages start private.
 

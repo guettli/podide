@@ -32,7 +32,8 @@ jobs:
             ~/.cache/go-build
             ~/.cache/golangci-lint
             ~/.cache/prek
-          key: go-${{ runner.os }}-${{ hashFiles('go.sum', 'mise.toml', '.pre-commit-config.yaml') }}
+            ~/.npm
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum', 'mise.toml', '.pre-commit-config.yaml', 'extension/package-lock.json') }}
           restore-keys: go-${{ runner.os }}-
       - name: check
         run: mise run check
