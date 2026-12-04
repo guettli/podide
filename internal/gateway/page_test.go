@@ -8,41 +8,84 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/guettli/podide/internal/client"
 	"github.com/guettli/podide/internal/workspace"
 )
 
-// pageManager is a Manager for the workspace page; only List and
-// Environments are used.
+// pageManager is an in-memory Manager for the workspace page.
 type pageManager struct {
-	list    map[string][]workspace.Workspace // by owner
+	mu      sync.Mutex
+	list    []workspace.Workspace
 	envs    []workspace.Environment
 	listErr error
 }
 
-func (m *pageManager) Get(context.Context, string, string) (*workspace.Workspace, error) {
+func (m *pageManager) Get(_ context.Context, owner, name string) (*workspace.Workspace, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, w := range m.list {
+		if w.Owner == owner && w.Name == name {
+			return &w, nil
+		}
+	}
 	return nil, workspace.ErrNotFound
 }
 
 func (m *pageManager) List(_ context.Context, owner string) ([]workspace.Workspace, error) {
-	return m.list[owner], m.listErr
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []workspace.Workspace
+	for _, w := range m.list {
+		if w.Owner == owner {
+			out = append(out, w)
+		}
+	}
+	return out, m.listErr
 }
 
-func (m *pageManager) Create(context.Context, string, string, string) (*workspace.Workspace, error) {
-	return nil, errors.New("not here")
+func (m *pageManager) Create(_ context.Context, name, env, owner string) (*workspace.Workspace, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if env != "debian" {
+		return nil, workspace.ErrUnknownEnvironment
+	}
+	for _, w := range m.list {
+		if w.Owner == owner && w.Name == name {
+			return nil, workspace.ErrExists
+		}
+	}
+	w := workspace.Workspace{Name: name, Environment: env, Owner: owner, SSHUser: "vscode", Folder: "/workspaces"}
+	m.list = append(m.list, w)
+	return &w, nil
 }
 
-func (m *pageManager) Delete(context.Context, *workspace.Workspace) error {
-	return errors.New("not here")
+func (m *pageManager) Delete(_ context.Context, w *workspace.Workspace) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.list {
+		if m.list[i].Owner == w.Owner && m.list[i].Name == w.Name {
+			m.list[i].Deleting = true
+		}
+	}
+	return nil
 }
 
 func (m *pageManager) Environments(context.Context) ([]workspace.Environment, error) {
 	return m.envs, nil
 }
 
-func newPageEnv(t *testing.T, m Manager) (*httptest.Server, *http.Client) {
+type pageEnv struct {
+	srv     *httptest.Server
+	browser *http.Client
+	m       *pageManager
+}
+
+func newPageEnv(t *testing.T, m *pageManager) *pageEnv {
 	t.Helper()
 	idp := &fakeIdP{who: Principal{Owner: "https://idp#alice", Name: "alice@example.com"}}
 	tokens := &MemoryTokenStore{}
@@ -53,108 +96,228 @@ func newPageEnv(t *testing.T, m Manager) (*httptest.Server, *http.Client) {
 	idp.callback = srv.URL + "/auth/callback"
 	key, _ := NewSessionKey()
 	g = New(Config{
-		Auth:       TokenAuth{Store: tokens},
-		Workspaces: fakeWorkspaces{},
-		Manager:    m,
-		Login:      &LoginConfig{ExternalURL: ext, Identity: idp, SessionKey: key, Tokens: tokens},
+		Auth:          TokenAuth{Store: tokens},
+		Workspaces:    fakeWorkspaces{},
+		Manager:       m,
+		MaxWorkspaces: 3,
+		Login:         &LoginConfig{ExternalURL: ext, Identity: idp, SessionKey: key, Tokens: tokens},
 	})
 	jar, _ := cookiejar.New(nil)
-	return srv, &http.Client{Jar: jar}
+	return &pageEnv{srv: srv, browser: &http.Client{Jar: jar}, m: m}
 }
 
-func TestWorkspacesPage(t *testing.T) {
-	m := &pageManager{
-		list: map[string][]workspace.Workspace{
-			"https://idp#alice": {
-				{Name: "dev", Environment: "go", Ready: true},
-				{Name: "new", Environment: "go", Reason: "<b>pulling</b>: " + strings.Repeat("x", 200)},
-				{Name: "old", Environment: "go", Deleting: true},
-			},
-			"https://idp#bob": {{Name: "bobs", Environment: "go", Ready: true}},
-		},
-		envs: []workspace.Environment{{Name: "go", Description: "Go 1.26"}},
-	}
-	srv, browser := newPageEnv(t, m)
+// result is what a test needs of a response; the body is already read
+// and closed.
+type result struct {
+	code int
+	url  *url.URL // after redirects
+	loc  string   // Location, when redirects are not followed
+}
 
-	// "/" leads through the login back to the workspace page.
-	resp, err := browser.Get(srv.URL + "/")
+func (e *pageEnv) get(t *testing.T, path string) (result, string) {
+	t.Helper()
+	resp, err := e.browser.Get(e.srv.URL + path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	page := body(t, resp)
-	if resp.Request.URL.Path != "/workspaces" || !strings.Contains(page, "Signed in as alice@example.com") {
-		t.Fatalf("after login at %s:\n%s", resp.Request.URL, page)
+	return result{resp.StatusCode, resp.Request.URL, resp.Header.Get("Location")}, body(t, resp)
+}
+
+func (e *pageEnv) post(t *testing.T, path string, form url.Values, origin string) (result, string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if origin != "" {
+		req.Header.Set("Origin", origin)
 	}
-	q := url.Values{"server": {srv.URL}, "workspace": {"dev"}}
-	if want := `href="vscode://podide.podide/open?` + html.EscapeString(q.Encode()) + `"`; !strings.Contains(page, want) {
-		t.Errorf("no open link %s in:\n%s", want, page)
+	resp, err := e.browser.Do(req)
+	if err != nil {
+		t.Fatal(err)
 	}
-	q = url.Values{"server": {srv.URL}, "environment": {"go"}}
-	if want := `href="vscode://podide.podide/open?` + html.EscapeString(q.Encode()) + `"`; !strings.Contains(page, want) {
-		t.Errorf("no create link %s in:\n%s", want, page)
+	defer func() { _ = resp.Body.Close() }()
+	return result{resp.StatusCode, resp.Request.URL, resp.Header.Get("Location")}, body(t, resp)
+}
+
+func (e *pageEnv) prefix() string {
+	u, _ := url.Parse(e.srv.URL)
+	return client.AliasPrefix(u)
+}
+
+func TestWorkspacesPage(t *testing.T) {
+	e := newPageEnv(t, &pageManager{
+		list: []workspace.Workspace{
+			{Owner: "https://idp#alice", Name: "dev", Environment: "debian", Ready: true, SSHUser: "vscode", Folder: "/workspaces"},
+			{Owner: "https://idp#alice", Name: "nouser", Environment: "debian", Ready: true},
+			{Owner: "https://idp#alice", Name: "new", Environment: "debian", SSHUser: "vscode", Reason: "<b>pulling</b>: " + strings.Repeat("x", 200)},
+			{Owner: "https://idp#alice", Name: "old", Environment: "debian", Deleting: true},
+			{Owner: "https://idp#bob", Name: "bobs", Environment: "debian", Ready: true},
+		},
+		envs: []workspace.Environment{{Name: "debian", Description: "Debian <12>"}},
+	})
+
+	// "/" leads through the login back to the workspace page.
+	resp, page := e.get(t, "/")
+	if resp.url.Path != "/workspaces" || !strings.Contains(page, "Signed in as alice@example.com") {
+		t.Fatalf("after login at %s:\n%s", resp.url, page)
 	}
-	if strings.Contains(page, "workspace=old") || !strings.Contains(page, "deleting") {
-		t.Errorf("a deleting workspace has an open link or no status:\n%s", page)
+	p := e.prefix()
+	// html/template writes + as &#43; in attributes; the browser reads +.
+	links := html.UnescapeString(page)
+	for _, want := range []string{
+		`href="vscode://vscode-remote/ssh-remote+vscode@` + p + `--dev/workspaces"`,
+		// No folder: the root folder.
+		`href="vscode://vscode-remote/ssh-remote+vscode@` + p + `--new/"`,
+	} {
+		if !strings.Contains(links, want) {
+			t.Errorf("page lacks %s:\n%s", want, page)
+		}
 	}
-	if strings.Contains(page, "<b>pulling") || !strings.Contains(page, "&lt;b&gt;pulling") {
-		t.Errorf("reason not escaped:\n%s", page)
+	for _, want := range []string{
+		"ssh vscode@" + p + "--dev",
+		"podide login --server " + e.srv.URL,
+		"Debian &lt;12&gt;",
+		"&lt;b&gt;pulling",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page lacks %s:\n%s", want, page)
+		}
 	}
-	if strings.Contains(page, strings.Repeat("x", 80)) {
-		t.Errorf("long reason not shortened:\n%s", page)
+	if !strings.Contains(page, "does not say which user") {
+		t.Errorf("no note for a workspace without user:\n%s", page)
 	}
-	if strings.Contains(page, "bobs") {
-		t.Errorf("another owner's workspace shown:\n%s", page)
+	for _, bad := range []string{"--old/", "--nouser/", "bobs", "<b>pulling", strings.Repeat("x", 80), "ZgotmplZ"} {
+		if strings.Contains(page, bad) {
+			t.Errorf("page contains %q:\n%s", bad, page)
+		}
 	}
-	if strings.Contains(page, "ZgotmplZ") {
-		t.Errorf("template dropped a link:\n%s", page)
+}
+
+func TestWorkspacesPageCreateAndDelete(t *testing.T) {
+	e := newPageEnv(t, &pageManager{envs: []workspace.Environment{{Name: "debian"}}})
+	_, page := e.get(t, "/workspaces")
+	csrf := csrfRE.FindStringSubmatch(page)[1]
+
+	resp, page := e.post(t, "/workspaces", url.Values{"csrf": {csrf}, "environment": {"debian"}, "name": {"mine"}}, e.srv.URL)
+	if resp.url.String() != e.srv.URL+"/workspaces?created=mine" || !strings.Contains(page, "Created mine") ||
+		!strings.Contains(page, "--mine/workspaces") {
+		t.Fatalf("after create at %s:\n%s", resp.url, page)
+	}
+	// A random name when none is given.
+	resp, _ = e.post(t, "/workspaces", url.Values{"csrf": {csrf}, "environment": {"debian"}}, "")
+	if !regexp.MustCompile(`created=ws-[a-z0-9]{6}$`).MatchString(resp.url.String()) {
+		t.Errorf("random name: %s", resp.url)
+	}
+	for _, tc := range []struct {
+		name string
+		form url.Values
+	}{
+		{"bad name", url.Values{"csrf": {csrf}, "environment": {"debian"}, "name": {"Bad<b>"}}},
+		{"unknown env", url.Values{"csrf": {csrf}, "environment": {"nope"}, "name": {"x"}}},
+		{"taken", url.Values{"csrf": {csrf}, "environment": {"debian"}, "name": {"mine"}}},
+	} {
+		resp, page := e.post(t, "/workspaces", tc.form, "")
+		if resp.code < 400 || !strings.Contains(page, `class="err"`) || strings.Contains(page, "<b>") ||
+			!strings.Contains(page, `name="name" value="`+html.EscapeString(tc.form.Get("name"))+`"`) {
+			t.Errorf("%s: %d\n%s", tc.name, resp.code, page)
+		}
+	}
+
+	// Delete asks first.
+	resp, page = e.post(t, "/workspaces/mine/delete", url.Values{"csrf": {csrf}}, "")
+	if resp.code != http.StatusOK || !strings.Contains(page, `name="confirm" value="yes"`) {
+		t.Fatalf("confirm page %d:\n%s", resp.code, page)
+	}
+	if w, _ := e.m.Get(context.Background(), "https://idp#alice", "mine"); w.Deleting {
+		t.Fatal("deleted without confirmation")
+	}
+	resp, page = e.post(t, "/workspaces/mine/delete", url.Values{"csrf": {csrf}, "confirm": {"yes"}}, "")
+	if resp.url.RawQuery != "deleted=mine" || !strings.Contains(page, "Deleting mine") {
+		t.Fatalf("after delete at %s:\n%s", resp.url, page)
+	}
+	if w, _ := e.m.Get(context.Background(), "https://idp#alice", "mine"); !w.Deleting {
+		t.Error("not deleted")
+	}
+	resp, _ = e.post(t, "/workspaces/nothere/delete", url.Values{"csrf": {csrf}, "confirm": {"yes"}}, "")
+	if resp.code != http.StatusNotFound {
+		t.Errorf("unknown workspace: %d", resp.code)
+	}
+}
+
+func TestWorkspacesPageLimit(t *testing.T) {
+	e := newPageEnv(t, &pageManager{envs: []workspace.Environment{{Name: "debian"}}})
+	_, page := e.get(t, "/workspaces")
+	csrf := csrfRE.FindStringSubmatch(page)[1]
+	for range 3 {
+		e.post(t, "/workspaces", url.Values{"csrf": {csrf}, "environment": {"debian"}}, "")
+	}
+	resp, page := e.post(t, "/workspaces", url.Values{"csrf": {csrf}, "environment": {"debian"}}, "")
+	if resp.code != http.StatusConflict || !strings.Contains(page, "limit") {
+		t.Errorf("over the limit: %d\n%s", resp.code, page)
+	}
+}
+
+func TestWorkspacesPageRefusesForgedForms(t *testing.T) {
+	m := &pageManager{
+		list: []workspace.Workspace{{Owner: "https://idp#alice", Name: "dev", Environment: "debian"}},
+		envs: []workspace.Environment{{Name: "debian"}},
+	}
+	e := newPageEnv(t, m)
+	_, page := e.get(t, "/workspaces")
+	csrf := csrfRE.FindStringSubmatch(page)[1]
+	for name, tc := range map[string]struct {
+		path   string
+		form   url.Values
+		origin string
+	}{
+		"create without csrf": {"/workspaces", url.Values{"environment": {"debian"}}, ""},
+		"create cross origin": {"/workspaces", url.Values{"csrf": {csrf}, "environment": {"debian"}}, "https://evil.example.com"},
+		"delete wrong csrf":   {"/workspaces/dev/delete", url.Values{"csrf": {"x"}, "confirm": {"yes"}}, ""},
+		"delete cross origin": {"/workspaces/dev/delete", url.Values{"csrf": {csrf}, "confirm": {"yes"}}, "https://evil.example.com"},
+	} {
+		resp, _ := e.post(t, tc.path, tc.form, tc.origin)
+		if resp.code != http.StatusBadRequest {
+			t.Errorf("%s: %d", name, resp.code)
+		}
+	}
+	if l, _ := m.List(context.Background(), "https://idp#alice"); len(l) != 1 || l[0].Deleting {
+		t.Errorf("workspaces changed: %+v", l)
+	}
+	// Without a session a post goes to the login, not to the manager.
+	jar, _ := cookiejar.New(nil)
+	other := &pageEnv{srv: e.srv, browser: &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}}
+	resp, _ := other.post(t, "/workspaces/dev/delete", url.Values{"confirm": {"yes"}}, "")
+	if resp.code != http.StatusFound || !strings.HasPrefix(resp.loc, "/auth/login") {
+		t.Errorf("no session: %d %s", resp.code, resp.loc)
 	}
 }
 
 func TestWorkspacesPageListError(t *testing.T) {
-	srv, browser := newPageEnv(t, &pageManager{listErr: errors.New("etcd is down")})
-	resp, err := browser.Get(srv.URL + "/workspaces")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	page := body(t, resp)
-	if resp.StatusCode != http.StatusBadGateway || strings.Contains(page, "etcd") {
-		t.Fatalf("%d\n%s", resp.StatusCode, page)
+	e := newPageEnv(t, &pageManager{listErr: errors.New("etcd is down")})
+	resp, page := e.get(t, "/workspaces")
+	if resp.code != http.StatusBadGateway || strings.Contains(page, "etcd") {
+		t.Fatalf("%d\n%s", resp.code, page)
 	}
 }
 
 func TestLoginIgnoresUnknownNext(t *testing.T) {
-	srv, browser := newPageEnv(t, &pageManager{})
-	resp, err := browser.Get(srv.URL + "/auth/login?next=" + url.QueryEscape("https://evil.example.com/"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	_ = body(t, resp)
-	if resp.Request.URL.String() != srv.URL+"/cli-login" {
-		t.Fatalf("ended at %s", resp.Request.URL)
+	e := newPageEnv(t, &pageManager{})
+	resp, _ := e.get(t, "/auth/login?next="+url.QueryEscape("https://evil.example.com/"))
+	if resp.url.String() != e.srv.URL+"/cli-login" {
+		t.Fatalf("ended at %s", resp.url)
 	}
 }
 
 func TestNoWorkspacesPageWithoutManager(t *testing.T) {
-	e := newLoginEnv(t)
-	resp, err := e.browser.Get(e.srv.URL + "/")
-	if err != nil {
-		t.Fatal(err)
+	le := newLoginEnv(t)
+	e := &pageEnv{srv: le.srv, browser: le.browser}
+	resp, _ := e.get(t, "/")
+	if resp.url.Path != "/cli-login" {
+		t.Fatalf("ended at %s", resp.url)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	_ = body(t, resp)
-	if resp.Request.URL.Path != "/cli-login" {
-		t.Fatalf("ended at %s", resp.Request.URL)
-	}
-	resp, err = e.browser.Get(e.srv.URL + "/workspaces")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	_ = body(t, resp)
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("/workspaces = %d", resp.StatusCode)
+	if resp, _ = e.get(t, "/workspaces"); resp.code != http.StatusNotFound {
+		t.Fatalf("/workspaces = %d", resp.code)
 	}
 }

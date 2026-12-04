@@ -43,6 +43,12 @@ test("aliasPrefix", () => {
     assert.match(aliasPrefix(s), /^podide-[0-9a-f]{12}$/, s);
   }
   assert.notEqual(aliasPrefix("https://a.example/x"), aliasPrefix("https://a.example/y"));
+  // The same vectors as TestAliasPrefix in internal/client: the CLI and the
+  // gateway page must derive the same prefix.
+  assert.equal(aliasPrefix("https://podide.example.com/gw"), "podide-80d949a20630");
+  assert.equal(aliasPrefix("https://xn--bcher-kva.example"), "podide-edcf346bca2d");
+  assert.equal(aliasPrefix("http://[::1]:8080"), "podide-23f440d84221");
+  assert.equal(aliasPrefix("https://podide.example.com:8443/gw"), "podide-ecc5a5b98504");
 });
 
 test("sameOrigin", () => {

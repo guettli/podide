@@ -8,10 +8,11 @@ open SSH port and no cluster credentials.
 
 ## Use
 
-- **From a link:** the gateway's start page (`https://podide.example.com/`)
-  lists your workspaces with links like
-  `vscode://podide.podide/open?server=https://podide.example.com&workspace=dev`;
-  `&environment=debian` instead of `&workspace=` creates a new workspace.
+- **From a link:**
+  `vscode://podide.podide/open?server=https://podide.example.com&workspace=dev`
+  opens a workspace; `&environment=debian` instead of `&workspace=` creates
+  one. (The gateway's own start page links to Remote-SSH directly, which
+  works without this extension once `podide login` ran.)
   The first time, VS Code asks whether to trust the gateway.
 - **From the command palette:** `podide: Open Workspace…`,
   `podide: Create Workspace…`, `podide: Delete Workspace…`,

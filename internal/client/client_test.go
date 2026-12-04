@@ -571,3 +571,27 @@ func TestSameOrigin(t *testing.T) {
 		}
 	}
 }
+
+// TestAliasPrefix uses the vectors of the extension's names.test.ts: both
+// must derive the same prefix, or links from the gateway page would not
+// match the ssh config.
+func TestAliasPrefix(t *testing.T) {
+	for server, want := range map[string]string{
+		"https://podide.example.com":         "podide.example.com",
+		"https://Podide.Example.com:443/":    "podide.example.com",
+		"https://podide.example.com:8443":    "podide.example.com-8443",
+		"http://localhost:8080":              "localhost-8080",
+		"https://podide.example.com/gw":      "podide-80d949a20630",
+		"https://xn--bcher-kva.example":      "podide-edcf346bca2d",
+		"http://[::1]:8080":                  "podide-23f440d84221",
+		"https://podide.example.com:8443/gw": "podide-ecc5a5b98504",
+	} {
+		u, err := ParseServer(server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := AliasPrefix(u); got != want {
+			t.Errorf("AliasPrefix(%s) = %s, want %s", server, got, want)
+		}
+	}
+}

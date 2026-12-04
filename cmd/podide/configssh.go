@@ -26,6 +26,9 @@ func newConfigSSHCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if prefix == "" {
+				prefix = client.AliasPrefix(u)
+			}
 			if tokenFile != "" {
 				if tokenFile, err = filepath.Abs(tokenFile); err != nil {
 					return err
@@ -60,7 +63,7 @@ func newConfigSSHCmd() *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&server, "server", os.Getenv(client.EnvServer), "gateway URL; default: $"+client.EnvServer)
-	f.StringVar(&prefix, "alias-prefix", client.DefaultAliasPrefix, "host alias prefix; give each gateway its own")
+	f.StringVar(&prefix, "alias-prefix", "", "host alias prefix; give each gateway its own; default: the gateway's host name")
 	f.StringVar(&tokenFile, "token-file", "", "token file for the ProxyCommand; default: ssh-proxy's default")
 	f.StringVar(&sshDir, "ssh-dir", "", "ssh directory; default: ~/.ssh")
 	f.BoolVar(&dryRun, "dry-run", false, "print the block instead of writing it")

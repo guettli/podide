@@ -47,6 +47,9 @@ func newLoginCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if prefix == "" {
+				prefix = client.AliasPrefix(u)
+			}
 			if opts.TokenFile != "" {
 				if opts.TokenFile, err = filepath.Abs(opts.TokenFile); err != nil {
 					return err
@@ -93,7 +96,7 @@ func newLoginCmd() *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&opts.Server, "server", os.Getenv(client.EnvServer), "gateway URL; default: $"+client.EnvServer)
 	f.StringVar(&opts.TokenFile, "token-file", "", "where to write the token; default: ~/.config/podide/tokens/<host>")
-	f.StringVar(&prefix, "alias-prefix", client.DefaultAliasPrefix, "host alias prefix for the ssh config")
+	f.StringVar(&prefix, "alias-prefix", "", "host alias prefix for the ssh config; default: the gateway's host name")
 	f.BoolVar(&noSSHConfig, "no-ssh-config", false, "only store the token")
 	f.StringVar(&opts.Client, "client", "", "name shown on the approval page; default: this host's name")
 	f.BoolVar(&jsonOut, "json", false, "print the code and the result as JSON lines (for tools such as the VS Code extension)")

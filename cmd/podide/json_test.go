@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -97,8 +98,10 @@ func TestWorkspaceListJSON(t *testing.T) {
 		t.Errorf("other = %+v", o)
 	}
 
+	u, _ := url.Parse(srv.URL)
+	prefix := client.AliasPrefix(u) // 127.0.0.1-<port>
 	table := run(t, "workspace", "list", "--server", srv.URL, "--token-file", tokenFile)
-	if !strings.Contains(table, "vscode@podide--dev") || !strings.Contains(table, " podide--other") {
+	if !strings.Contains(table, "vscode@"+prefix+"--dev") || !strings.Contains(table, " "+prefix+"--other") {
 		t.Errorf("table:\n%s", table)
 	}
 
@@ -114,7 +117,7 @@ func TestWorkspaceListJSON(t *testing.T) {
 		t.Errorf("create = %+v, %v\n%s", w, err, out)
 	}
 	out = run(t, "workspace", "create", "-e", "debian", "--server", srv.URL, "--token-file", tokenFile)
-	if !strings.Contains(out, "ssh vscode@podide--ws-abcdef") {
+	if !strings.Contains(out, "ssh vscode@"+prefix+"--ws-abcdef") {
 		t.Errorf("create:\n%s", out)
 	}
 }

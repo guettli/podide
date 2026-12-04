@@ -23,15 +23,24 @@ podide login --server https://podide.example.com
 podide environments
 podide workspace create my-workspace --environment go
 podide workspace list
-ssh vscode@podide--my-workspace
+ssh vscode@podide.example.com--my-workspace
 ```
 
 `login` shows a code; open the printed URL, sign in with your identity
 provider, check the code and approve. The token lands in
-`~/.config/podide/tokens/<host>`, and `login` runs `config-ssh`, which writes a `Host podide--*` block to `~/.ssh/podide/config` and adds
+`~/.config/podide/tokens/<host>`, and `login` runs `config-ssh`, which
+writes a `Host <host>--*` block to `~/.ssh/podide/config` and adds
 `Include podide/config` at the top of `~/.ssh/config`. The block's
 `ProxyCommand` runs `podide ssh-proxy`, which tunnels ssh through the gateway
-(HTTPS/WebSocket). VS Code Remote-SSH uses the same host alias.
+(HTTPS/WebSocket). VS Code Remote-SSH uses the same host alias. The alias
+prefix is the gateway's host name (`--alias-prefix` overrides it), so
+several gateways do not clash. (Before v0.4.0 it was `podide`: old
+`podide--*` blocks in `~/.ssh/podide/config` keep working; delete them
+when you no longer need them.)
+
+A workspace page link opens the environment's folder (the `folder`
+annotation, or `/`) as the environment's user (the `ssh-user`
+annotation); without that annotation the page shows no link.
 
 `login`, `environments` and `workspace list|create` take `--json` for tools
 such as the VS Code extension; `login --json` prints the code as one JSON
@@ -41,12 +50,18 @@ on failure podide prints the error to stderr and exits non-zero: 3 means
 
 ## VS Code
 
-The extension `podide.podide` ([extension/](extension/README.md)) does the
-above from a link or the command palette. The gateway's start page
+No podide extension needed: after `podide login`, VS Code's
+[Remote - SSH](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-ssh)
+extension reaches every workspace (*Connect to Host…*,
+`vscode@podide.example.com--dev`). The gateway's start page
 (`https://podide.example.com/`) lists your workspaces with *Open in VS
-Code* links and offers one link per environment to create a workspace.
-The extension installs the CLI, runs the login (it opens the browser)
-and opens the workspace with Remote-SSH.
+Code* links (`vscode://vscode-remote/ssh-remote+…`) and lets you create
+and delete workspaces in the browser.
+
+The optional extension `podide.podide` ([extension/](extension/README.md))
+also does the setup: it installs the CLI, runs the login (it opens the
+browser) and opens or creates workspaces from the command palette or from
+`vscode://podide.podide/open?…` links.
 Until it is on the Marketplace, install the `.vsix` from a GitHub release
 (Extensions view, `…` menu, *Install from VSIX…*).
 

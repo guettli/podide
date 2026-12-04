@@ -74,7 +74,7 @@ var afterLogin = map[string]string{
 
 type web struct {
 	cfg       LoginConfig
-	manager   Manager // nil: no workspace page
+	gw        *Gateway // nil: no workspace page
 	cookies   *cookies
 	devices   *deviceLogins
 	approvals *approvals
@@ -100,14 +100,16 @@ func newWeb(cfg LoginConfig) *web {
 
 func (wb *web) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		if wb.manager != nil {
+		if wb.gw != nil {
 			http.Redirect(w, r, workspacesPath, http.StatusSeeOther)
 			return
 		}
 		http.Redirect(w, r, loginPath, http.StatusSeeOther)
 	})
-	if wb.manager != nil {
+	if wb.gw != nil {
 		mux.HandleFunc("GET "+workspacesPath, wb.workspacesPage)
+		mux.HandleFunc("POST "+workspacesPath, wb.workspacesCreate)
+		mux.HandleFunc("POST "+workspacesPath+"/{name}/delete", wb.workspacesDelete)
 	}
 	mux.HandleFunc("GET /auth/login", wb.login)
 	mux.HandleFunc("GET /auth/callback", wb.callback)
@@ -413,37 +415,27 @@ type pageData struct {
 	User, CSRF, Code, Client, IP, Started string
 	AskCode, Confirm, Retry               bool
 	Message, Error                        string
-
-	ShowWorkspaces bool
-	Workspaces     []workspaceRow
-	Environments   []environmentRow
 }
 
-type workspaceRow struct {
-	Name, Environment, Status string
-	Open                      template.URL // empty while it is being deleted
-}
-
-type environmentRow struct {
-	Name, Description string
-	Create            template.URL
-}
-
-var pageTmpl = template.Must(template.New("page").Parse(`<!doctype html>
+// pageHead starts every page; its data has User, Error and Message.
+const pageHead = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>podide</title>
 <style>
-body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;color:#222}
+body{font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:3rem auto;padding:0 1rem;color:#222}
 h1{font-size:1.4rem} input[name=code]{font:1.4rem ui-monospace,monospace;letter-spacing:.15em;width:11ch;text-transform:uppercase}
 button{font:inherit;padding:.4rem 1rem;margin-right:.5rem} .err{color:#b00020} .muted{color:#666;font-size:.9rem}
 dl{display:grid;grid-template-columns:auto 1fr;gap:.2rem 1rem} dt{color:#666}
-h2{font-size:1.1rem;margin-top:1.5rem} table{border-collapse:collapse;width:100%} th,td{text-align:left;padding:.25rem .5rem .25rem 0} th{color:#666;font-weight:normal}
+h2{font-size:1.1rem;margin-top:1.5rem} table{border-collapse:collapse;width:100%} th,td{text-align:left;padding:.25rem .5rem .25rem 0;vertical-align:top} th{color:#666;font-weight:normal}
+form.inline{display:inline} pre{background:#f4f4f4;padding:.5rem;overflow-x:auto}
 </style></head><body>
 <h1>podide</h1>
 {{if .User}}<p class="muted">Signed in as {{.User}}</p>{{end}}
 {{if .Error}}<p class="err">{{.Error}}</p>{{end}}
 {{if .Message}}<p>{{.Message}}</p>{{end}}
-{{if .AskCode}}
+`
+
+var pageTmpl = template.Must(template.New("page").Parse(pageHead + `{{if .AskCode}}
 <form method="post" action="/cli-login">
 <p>Enter the code that <code>podide login</code> shows in <strong>your own</strong> terminal:</p>
 <p><input name="code" autocomplete="off" autofocus required> <button>Continue</button></p>
@@ -463,25 +455,16 @@ If someone sent you this code, deny.</p>
 <button name="action" value="approve">Approve</button><button name="action" value="deny">Deny</button>
 </form>
 {{end}}
-{{if .ShowWorkspaces}}
-<h2>Your workspaces</h2>
-{{if .Workspaces}}<table>
-<tr><th>Name</th><th>Environment</th><th>Status</th><th></th></tr>
-{{range .Workspaces}}<tr><td><code>{{.Name}}</code></td><td>{{.Environment}}</td><td>{{.Status}}</td>
-<td>{{if .Open}}<a href="{{.Open}}">Open in VS Code</a>{{end}}</td></tr>
-{{end}}</table>{{else}}<p>You have no workspaces yet.</p>{{end}}
-{{if .Environments}}<h2>New workspace</h2>
-<ul>{{range .Environments}}<li><a href="{{.Create}}">Create in VS Code: {{.Name}}</a>{{if .Description}} <span class="muted">{{.Description}}</span>{{end}}</li>
-{{end}}</ul>{{end}}
-<p class="muted">The links need VS Code with the <a href="https://github.com/guettli/podide/releases/latest">podide extension</a>.
-In a terminal: <code>podide login</code>, then <code>ssh</code> to a workspace.</p>
-<form method="post" action="/auth/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button>Log out</button></form>
-{{end}}
 {{if .Retry}}<p><a href="/auth/login">Start again</a></p>{{end}}
 </body></html>
 `))
 
 func (wb *web) page(w http.ResponseWriter, status int, d pageData) {
+	render(w, status, pageTmpl, d)
+}
+
+// render writes an HTML page with podide's security headers.
+func render(w http.ResponseWriter, status int, t *template.Template, d any) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
@@ -490,74 +473,7 @@ func (wb *web) page(w http.ResponseWriter, status int, d pageData) {
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(status)
-	if err := pageTmpl.Execute(w, d); err != nil {
+	if err := t.Execute(w, d); err != nil {
 		slog.Error("render page", "err", err)
 	}
-}
-
-// openLink is the extension's link for a workspace or, with env, for a new
-// workspace in that environment.
-func (wb *web) openLink(workspace, env string) template.URL {
-	q := url.Values{"server": {wb.cfg.ExternalURL.String()}}
-	if workspace != "" {
-		q.Set("workspace", workspace)
-	}
-	if env != "" {
-		q.Set("environment", env)
-	}
-	// html/template drops URLs with a scheme other than http(s) and mailto.
-	// The scheme is fixed and the values are query-encoded, so it is safe
-	// to mark; the extension checks the names again.
-	return template.URL("vscode://podide.podide/open?" + q.Encode()) //nolint:gosec // see above
-}
-
-func (wb *web) workspacesPage(w http.ResponseWriter, r *http.Request) {
-	s, ok := wb.requireSession(w, r, "workspaces")
-	if !ok {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
-	list, err := wb.manager.List(ctx, s.Owner)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "list workspaces", "err", err)
-		wb.page(w, http.StatusBadGateway, pageData{User: s.Name, Error: "Could not list your workspaces; see the gateway log. Reload the page to try again."})
-		return
-	}
-	envs, err := wb.manager.Environments(ctx)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "list environments", "err", err)
-		envs = nil // the list of workspaces is still useful
-	}
-	d := pageData{User: s.Name, CSRF: s.CSRF, ShowWorkspaces: true}
-	for _, ws := range list {
-		row := workspaceRow{Name: ws.Name, Environment: ws.Environment}
-		switch {
-		case ws.Deleting:
-			row.Status = "deleting"
-		case ws.Ready:
-			row.Status = "ready"
-			row.Open = wb.openLink(ws.Name, "")
-		default:
-			row.Status = "starting"
-			if ws.Reason != "" {
-				row.Status += " (" + shorten(ws.Reason, 80) + ")"
-			}
-			// ssh-proxy waits while the workspace starts.
-			row.Open = wb.openLink(ws.Name, "")
-		}
-		d.Workspaces = append(d.Workspaces, row)
-	}
-	for _, e := range envs {
-		d.Environments = append(d.Environments, environmentRow{Name: e.Name, Description: e.Description, Create: wb.openLink("", e.Name)})
-	}
-	wb.page(w, http.StatusOK, d)
-}
-
-// shorten cuts s to at most n runes.
-func shorten(s string, n int) string {
-	if r := []rune(s); len(r) > n {
-		return string(r[:n-1]) + "…"
-	}
-	return s
 }

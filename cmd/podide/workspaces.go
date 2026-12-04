@@ -49,6 +49,15 @@ func sshHost(prefix, user, name string) string {
 
 func (f *apiFlags) api() (*client.API, error) { return client.NewAPI(f.server, f.tokenFile) }
 
+// sshPrefix is --alias-prefix, or the gateway's default.
+func (f *apiFlags) sshPrefix() string {
+	p, err := client.ResolvePrefix(f.prefix, f.server)
+	if err != nil {
+		return "podide" // only for messages; api() reports the bad server
+	}
+	return p
+}
+
 func newEnvironmentsCmd() *cobra.Command {
 	var f apiFlags
 	cmd := &cobra.Command{
@@ -123,13 +132,13 @@ func newWorkspaceListCmd() *cobra.Command {
 						status += " (" + w.Reason + ")"
 					}
 				}
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", w.Name, w.Environment, status, sshHost(f.prefix, w.SSHUser, w.Name))
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", w.Name, w.Environment, status, sshHost(f.sshPrefix(), w.SSHUser, w.Name))
 			}
 			return tw.Flush()
 		},
 	}
 	f.add(cmd)
-	cmd.Flags().StringVar(&f.prefix, "alias-prefix", client.DefaultAliasPrefix, "host alias prefix of the ssh config")
+	cmd.Flags().StringVar(&f.prefix, "alias-prefix", "", "host alias prefix of the ssh config; default: the gateway's host name")
 	f.addJSON(cmd)
 	return cmd
 }
@@ -159,16 +168,16 @@ func newWorkspaceCreateCmd() *cobra.Command {
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created %s. It starts in the background (see podide workspace list).\n", w.Name)
 			if w.SSHUser != "" {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Connect with: ssh %s\n", sshHost(f.prefix, w.SSHUser, w.Name))
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Connect with: ssh %s\n", sshHost(f.sshPrefix(), w.SSHUser, w.Name))
 			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Connect with ssh <login>@%s, where <login> is the user of the environment's image (often vscode).\n", sshHost(f.prefix, "", w.Name))
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Connect with ssh <login>@%s, where <login> is the user of the environment's image (often vscode).\n", sshHost(f.sshPrefix(), "", w.Name))
 			}
 			return nil
 		},
 	}
 	f.add(cmd)
 	cmd.Flags().StringVarP(&env, "environment", "e", "", "environment to create it from (see podide environments)")
-	cmd.Flags().StringVar(&f.prefix, "alias-prefix", client.DefaultAliasPrefix, "host alias prefix of the ssh config")
+	cmd.Flags().StringVar(&f.prefix, "alias-prefix", "", "host alias prefix of the ssh config; default: the gateway's host name")
 	f.addJSON(cmd)
 	_ = cmd.MarkFlagRequired("environment")
 	return cmd
@@ -201,7 +210,7 @@ func newWorkspaceDeleteCmd() *cobra.Command {
 			// A new workspace under this name gets a new host key: forget the
 			// old one, so ssh does not refuse it. Best effort.
 			if home, err := os.UserHomeDir(); err == nil {
-				_ = exec.CommandContext(cmd.Context(), "ssh-keygen", "-R", f.prefix+"--"+name,
+				_ = exec.CommandContext(cmd.Context(), "ssh-keygen", "-R", f.sshPrefix()+"--"+name,
 					"-f", filepath.Join(home, ".ssh", "known_hosts_podide")).Run()
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleting %s; its pod and volumes go away in the background.\n", name)
@@ -210,6 +219,6 @@ func newWorkspaceDeleteCmd() *cobra.Command {
 	}
 	f.add(cmd)
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask for confirmation")
-	cmd.Flags().StringVar(&f.prefix, "alias-prefix", client.DefaultAliasPrefix, "host alias prefix of the ssh config")
+	cmd.Flags().StringVar(&f.prefix, "alias-prefix", "", "host alias prefix of the ssh config; default: the gateway's host name")
 	return cmd
 }
