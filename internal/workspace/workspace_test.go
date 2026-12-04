@@ -207,3 +207,67 @@ func TestDeleteSendsPreconditions(t *testing.T) {
 		t.Errorf("propagation = %v", opts.PropagationPolicy)
 	}
 }
+
+func TestEnvironmentUserAndFolder(t *testing.T) {
+	main := corev1.Container{Name: "main", Image: "img"}
+	good := pool("good", "t", true)
+	good.Annotations = map[string]string{AnnotationSSHUser: "vscode", AnnotationFolder: "/home/vscode/src"}
+	badUser := pool("bad-user", "t", true)
+	badUser.Annotations = map[string]string{AnnotationSSHUser: "root;rm"}
+	badFolder := pool("bad-folder", "t", true)
+	badFolder.Annotations = map[string]string{AnnotationFolder: "/home/../etc"}
+	s, kc := newStore(t, good, badUser, badFolder, template("t", extv1beta1.EnvVarsInjectionPolicyAllowed, main))
+	ctx := context.Background()
+
+	// Pools with invalid annotations are not offered: Create refuses them.
+	envs, err := s.Environments(ctx)
+	if err != nil || len(envs) != 1 || envs[0].Name != "good" || envs[0].SSHUser != "vscode" || envs[0].Folder != "/home/vscode/src" {
+		t.Fatalf("environments: %+v %v", envs, err)
+	}
+	for _, env := range []string{"bad-user", "bad-folder"} {
+		if _, err := s.Create(ctx, "x", env, "alice"); !errors.Is(err, ErrEnvironmentUnusable) {
+			t.Errorf("create from %s: %v", env, err)
+		}
+	}
+	w, err := s.Create(ctx, "dev", "good", "alice")
+	if err != nil || w.SSHUser != "vscode" || w.Folder != "/home/vscode/src" {
+		t.Fatalf("create: %+v %v", w, err)
+	}
+	// The workspace keeps them when the pool changes.
+	good.Annotations[AnnotationSSHUser] = "other"
+	if err := kc.Update(ctx, good); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := s.Get(ctx, "alice", "dev"); err != nil || w.SSHUser != "vscode" || w.Folder != "/home/vscode/src" {
+		t.Errorf("get: %+v %v", w, err)
+	}
+	// A tampered claim annotation is dropped, not passed on.
+	var c extv1beta1.SandboxClaim
+	if err := kc.Get(ctx, types.NamespacedName{Namespace: "ws", Name: ClaimName("alice", "dev")}, &c); err != nil {
+		t.Fatal(err)
+	}
+	c.Annotations[AnnotationFolder] = "/x\nProxyCommand evil"
+	if err := kc.Update(ctx, &c); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := s.Get(ctx, "alice", "dev"); err != nil || w.Folder != "" {
+		t.Errorf("tampered folder: %+v %v", w, err)
+	}
+}
+
+func TestValidFolder(t *testing.T) {
+	for f, want := range map[string]bool{
+		"": true, "/": true, "/home/vscode": true, "/workspaces/my.repo": true, "/a/b_c/d-e": true,
+		"home": false, "/home/": false, "//x": false, "/home/../etc": false, "/.ssh": false, "/a b": false,
+		"/a\n": false, "/ä": false,
+	} {
+		if got := validFolder(f); got != want {
+			t.Errorf("validFolder(%q) = %v, want %v", f, got, want)
+		}
+	}
+	for u, want := range map[string]bool{"": true, "vscode": true, "_x": true, "Root": false, "a b": false, "1x": false} {
+		if got := validSSHUser(u); got != want {
+			t.Errorf("validSSHUser(%q) = %v, want %v", u, got, want)
+		}
+	}
+}

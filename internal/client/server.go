@@ -97,7 +97,7 @@ func TokenFile(u *url.URL) (string, error) {
 func ReadToken(path string) (string, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("no token in %s: run podide login", path)
+		return "", fmt.Errorf("%w (%s is missing)", ErrNoToken, path)
 	}
 	if err != nil {
 		return "", fmt.Errorf("read token: %w", err)

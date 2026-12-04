@@ -32,4 +32,7 @@ func TestExampleEnvironment(t *testing.T) {
 	if pool.Labels[LabelEnabled] != "true" || pool.Spec.TemplateRef.Name != tmpl.Name {
 		t.Errorf("pool %+v does not offer template %s", pool.ObjectMeta, tmpl.Name)
 	}
+	if u, f := pool.Annotations[AnnotationSSHUser], pool.Annotations[AnnotationFolder]; u == "" || !validSSHUser(u) || f == "" || !validFolder(f) {
+		t.Errorf("pool ssh-user %q, folder %q", u, f)
+	}
 }

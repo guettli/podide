@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/guettli/podide/internal/client"
 	"github.com/guettli/podide/internal/version"
 )
 
@@ -38,6 +40,19 @@ func main() {
 	defer stop()
 	if err := newRootCmd().ExecuteContext(ctx); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "podide:", err)
-		os.Exit(1)
+		stop()
+		os.Exit(exitCode(err))
 	}
+}
+
+// exitSignIn is the exit code when the user has to run podide login
+// first (no token, or the gateway rejected it). Tools such as the VS
+// Code extension start a login on it.
+const exitSignIn = 3
+
+func exitCode(err error) int {
+	if errors.Is(err, client.ErrNoToken) || errors.Is(err, client.ErrUnauthorized) {
+		return exitSignIn
+	}
+	return 1
 }

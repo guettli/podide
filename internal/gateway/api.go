@@ -55,15 +55,22 @@ type apiWorkspace struct {
 	Deleting    bool      `json:"deleting,omitempty"`
 	Reason      string    `json:"reason,omitempty"`
 	Created     time.Time `json:"created"`
+	SSHUser     string    `json:"sshUser,omitempty"`
+	Folder      string    `json:"folder,omitempty"`
 }
 
 func toAPI(w workspace.Workspace) apiWorkspace {
-	return apiWorkspace{Name: w.Name, Environment: w.Environment, Ready: w.Ready, Deleting: w.Deleting, Reason: w.Reason, Created: w.Created}
+	return apiWorkspace{
+		Name: w.Name, Environment: w.Environment, Ready: w.Ready, Deleting: w.Deleting, Reason: w.Reason, Created: w.Created,
+		SSHUser: w.SSHUser, Folder: w.Folder,
+	}
 }
 
 type apiEnvironment struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	SSHUser     string `json:"sshUser,omitempty"`
+	Folder      string `json:"folder,omitempty"`
 }
 
 func (g *Gateway) registerAPI() {

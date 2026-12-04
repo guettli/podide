@@ -3,9 +3,11 @@ package client
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -510,4 +512,59 @@ func TestSSHParsesBlock(t *testing.T) {
 func block4(command, server, prefix, tokenFile string) (string, error) {
 	return SSHBlock(BlockOptions{Command: command, Server: server, Prefix: prefix, TokenFile: tokenFile,
 		KeyFile: "/k/id_ed25519", CertFile: "/k/certs/gw-cert.pub"})
+}
+
+func TestLoginChecksStartAnswer(t *testing.T) {
+	for name, tc := range map[string]struct{ url, code, want string }{
+		"foreign url":  {"https://evil.example/cli-login", "BCDF-GHJK", "outside"},
+		"userinfo url": {"{{srv}}@evil.example/cli-login", "BCDF-GHJK", "outside"},
+		"bad code":     {"{{srv}}/cli-login", "<script>", "invalid login code"},
+		"other port":   {"http://127.0.0.1:1/cli-login", "BCDF-GHJK", "outside"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"deviceCode": "d", "userCode": tc.code, "expiresIn": 60, "interval": 1,
+					"verificationUrl": strings.ReplaceAll(tc.url, "{{srv}}", srv.URL),
+				})
+			}))
+			defer srv.Close()
+			called := false
+			_, err := Login(context.Background(), io.Discard, LoginOptions{
+				Server: srv.URL, TokenFile: filepath.Join(t.TempDir(), "t"),
+				OnCode: func(string, string) { called = true },
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.want) || called {
+				t.Errorf("err = %v, OnCode called = %v", err, called)
+			}
+		})
+	}
+}
+
+func TestSameOrigin(t *testing.T) {
+	for server, cases := range map[string]map[string]bool{
+		"https://podide.example.com": {
+			"https://podide.example.com/cli-login":     true,
+			"https://PODIDE.example.com:443/cli-login": true,
+			"HTTPS://podide.example.com/cli-login":     true,
+			"http://podide.example.com/cli-login":      false,
+			"https://podide.example.com:8443/x":        false,
+			"https://evil.example/cli-login":           false,
+			"https://u@podide.example.com/cli-login":   false,
+		},
+		"https://Podide.Example.com:443": {"https://podide.example.com/cli-login": true},
+		"http://127.0.0.1:8080":          {"http://127.0.0.1:8080/cli-login": true, "http://127.0.0.1/cli-login": false},
+	} {
+		su, err := url.Parse(server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for raw, want := range cases {
+			got, err := sameOrigin(su, raw)
+			if (err == nil) != want {
+				t.Errorf("sameOrigin(%s, %s) = %q, %v; want ok=%v", server, raw, got, err, want)
+			}
+		}
+	}
 }

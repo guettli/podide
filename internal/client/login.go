@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -20,6 +22,9 @@ type LoginOptions struct {
 	Client    string // shown on the approval page; "" means the host name
 	HTTP      *http.Client
 	Sleep     func(context.Context, time.Duration) // nil: wait, or stop when ctx ends
+	// OnCode shows the verification URL and code; nil prints them to out.
+	// The URL is checked to be on the gateway first.
+	OnCode func(verificationURL, userCode string)
 }
 
 // LoginResult is what Login stored.
@@ -39,6 +44,31 @@ type loginStart struct {
 // tokenRE is what a podide API token looks like; anything else from the
 // server is not written to disk.
 var tokenRE = regexp.MustCompile(`^pdt_[A-Za-z0-9_-]{20,200}$`)
+
+// userCodeRE: what the user compares on the approval page.
+var userCodeRE = regexp.MustCompile(`^[A-Z0-9-]{4,16}$`)
+
+// sameOrigin checks that raw is on server's origin (scheme, host and port,
+// ignoring case and default ports) and returns it re-serialised.
+func sameOrigin(server *url.URL, raw string) (string, error) {
+	v, err := url.Parse(raw)
+	if err != nil || v.User != nil || v.Opaque != "" || !strings.EqualFold(v.Scheme, server.Scheme) ||
+		!strings.EqualFold(v.Hostname(), server.Hostname()) || port(v) != port(server) {
+		return "", fmt.Errorf("the gateway sent a login URL outside %s", server.String())
+	}
+	return v.String(), nil
+}
+
+// port is u's port, or the scheme's default.
+func port(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
 
 type loginPoll struct {
 	Status string `json:"status"`
@@ -82,8 +112,22 @@ func Login(ctx context.Context, out io.Writer, opts LoginOptions) (*LoginResult,
 	if err := postJSON(ctx, hc, u.String()+"/api/v1/cli-login/start", map[string]string{"client": clientName}, &start); err != nil {
 		return nil, fmt.Errorf("start login: %w", err)
 	}
-	_, _ = fmt.Fprintf(out, "Open %s\nand enter the code: %s\n\nWaiting for approval...\n",
-		printable(start.VerificationURL), printable(start.UserCode))
+	if !userCodeRE.MatchString(start.UserCode) {
+		return nil, errors.New("the gateway sent an invalid login code")
+	}
+	if opts.OnCode != nil {
+		// A tool opens this URL in the browser: it must be the gateway.
+		v, err := sameOrigin(u, start.VerificationURL)
+		if err != nil {
+			return nil, err
+		}
+		opts.OnCode(v, start.UserCode)
+	} else {
+		// A person reads it; it may legitimately differ from --server
+		// (e.g. a port-forward to the gateway).
+		_, _ = fmt.Fprintf(out, "Open %s\nand enter the code: %s\n\nWaiting for approval...\n",
+			printable(start.VerificationURL), start.UserCode)
+	}
 
 	interval := time.Duration(start.Interval) * time.Second
 	if interval < time.Second || interval > 30*time.Second {
