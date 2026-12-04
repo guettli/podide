@@ -42,8 +42,11 @@ on failure podide prints the error to stderr and exits non-zero: 3 means
 ## VS Code
 
 The extension `podide.podide` ([extension/](extension/README.md)) does the
-above from a link or the command palette: it installs the CLI, runs the
-login (it opens the browser) and opens the workspace with Remote-SSH.
+above from a link or the command palette. The gateway's start page
+(`https://podide.example.com/`) lists your workspaces with *Open in VS
+Code* links and offers one link per environment to create a workspace.
+The extension installs the CLI, runs the login (it opens the browser)
+and opens the workspace with Remote-SSH.
 Until it is on the Marketplace, install the `.vsix` from a GitHub release
 (Extensions view, `…` menu, *Install from VSIX…*).
 

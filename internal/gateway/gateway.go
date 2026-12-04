@@ -110,6 +110,7 @@ func New(cfg Config) *Gateway {
 	}
 	if cfg.Login != nil {
 		g.web = newWeb(*cfg.Login)
+		g.web.manager = cfg.Manager
 		g.web.register(g.mux)
 	}
 	return g
