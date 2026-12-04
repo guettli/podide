@@ -67,10 +67,29 @@ load balancer in front of an ingress that keeps its X-Forwarded-For, add
 ## 3. An environment
 
 `deploy/example-environment` is a SandboxTemplate and a SandboxWarmPool
-users can create workspaces from. Build the image from its
-`devcontainer.json` (it adds the [sshd feature](../features/src/sshd/NOTES.md)
-with the gateway's CA from `GET /api/v1/ssh/user-ca`), push it, and set it
-in `sandboxtemplate.yaml`.
+users can create workspaces from. Its image,
+`ghcr.io/guettli/podide-example-debian`, is built from the
+`devcontainer.json` there (Debian, the devcontainer base tools and the
+[sshd feature](../features/src/sshd/NOTES.md)). In an overlay, set the
+template's `PODIDE_SSH_USER_CA` to the gateway's CA (`GET
+/api/v1/ssh/user-ca`) and pin the image version:
+
+```yaml
+# kustomization.yaml
+resources:
+  - https://github.com/guettli/podide//deploy/example-environment?ref=v0.2.0
+images:
+  - name: ghcr.io/guettli/podide-example-debian
+    newTag: 0.2.0
+patches:
+  - target: {kind: SandboxTemplate, name: debian}
+    patch: |
+      - op: replace
+        path: /spec/podTemplate/spec/containers/0/env/2/value
+        value: ssh-ed25519 AAAA... podide-ca
+```
+
+For your own images, add the feature to their `devcontainer.json`.
 
 Annotations on the SandboxWarmPool describe the environment to clients:
 

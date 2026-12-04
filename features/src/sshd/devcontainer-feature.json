@@ -1,6 +1,6 @@
 {
   "id": "sshd",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "name": "podide sshd",
   "documentationURL": "https://github.com/guettli/podide/tree/main/features/src/sshd",
   "description": "OpenSSH server for podide workspaces: runs as the workspace user on port 2222 and accepts only certificates from the podide gateway's CA for the workspace owner's principal.",

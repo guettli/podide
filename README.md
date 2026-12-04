@@ -60,9 +60,11 @@ Release: `git tag vX.Y.Z && git push origin vX.Y.Z` on a commit of main;
 the release workflow runs the checks and publishes the binaries (with build
 provenance), the gateway image, the sshd feature and the VS Code extension
 (`.vsix` on the release; to the Marketplace and Open VSX when the
-repository secrets `VSCE_PAT` and `OVSX_PAT` are set). After the very first
-release, set both ghcr packages (`podide-gateway` and `podide/sshd`) to
-public in their package settings: new packages start private.
+repository secrets `VSCE_PAT` and `OVSX_PAT` are set). The example
+workspace image `podide-example-debian` is built by its own workflow.
+When a new ghcr package appears (`podide-gateway`, `podide/sshd`,
+`podide-example-debian`), check that it can be pulled anonymously; if it
+started private, make it public in its package settings.
 
 The gateway image runs as uid 65532 and listens on :8080 (`-listen`). Mount
 its secrets (CA key, OIDC client secret, session key) readable for that uid,

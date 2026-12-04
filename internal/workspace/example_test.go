@@ -22,6 +22,10 @@ func TestExampleEnvironment(t *testing.T) {
 	if err := checkTemplate(&tmpl); err != nil {
 		t.Fatal(err)
 	}
+	// deploy/README.md patches the CA at env/2.
+	if env := tmpl.Spec.PodTemplate.Spec.Containers[0].Env; len(env) < 3 || env[2].Name != "PODIDE_SSH_USER_CA" {
+		t.Errorf("env[2] of the example template is not PODIDE_SSH_USER_CA: %+v", env)
+	}
 	var pool extv1beta1.SandboxWarmPool
 	if b, err = os.ReadFile("../../deploy/example-environment/sandboxwarmpool.yaml"); err != nil {
 		t.Fatal(err)
