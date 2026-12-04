@@ -1,0 +1,63 @@
+name: Example image
+
+# Builds deploy/example-environment/devcontainer.json (Debian, the
+# devcontainer base tools and the podide sshd feature) as
+# ghcr.io/guettli/podide-example-debian: tag "main" from main, the version
+# and "latest" from release tags.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - deploy/example-environment/devcontainer.json
+      - features/src/sshd/**
+      - .github/workflows/image.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - deploy/example-environment/devcontainer.json
+      - .github/workflows/image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jdx/mise-action@v3
+        with:
+          install_args: node
+      - uses: docker/login-action@v4
+        if: ${{ github.event_name != 'pull_request' }}
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: build
+        run: |
+          image=ghcr.io/guettli/podide-example-debian
+          case "$GITHUB_REF" in
+            refs/tags/v*-*) tags="${GITHUB_REF_NAME#v}" ;;
+            refs/tags/v*) tags="${GITHUB_REF_NAME#v} latest" ;;
+            *) tags=main ;;
+          esac
+          args=""
+          for t in $tags; do args="$args --image-name $image:$t"; done
+          push=false
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then push=true; fi
+          # shellcheck disable=SC2086
+          npx --yes @devcontainers/cli@0.91.0 build \
+            --workspace-folder deploy/example-environment \
+            --config deploy/example-environment/devcontainer.json \
+            --label org.opencontainers.image.source=https://github.com/guettli/podide \
+            --label "org.opencontainers.image.description=podide example workspace: Debian with the podide sshd feature" \
+            --push "$push" $args

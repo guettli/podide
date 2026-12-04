@@ -1,6 +1,6 @@
 # An environment users can create workspaces from: a SandboxTemplate and a
-# SandboxWarmPool labelled podide.sharedinbox.de/enabled. Replace the image
-# with one built from devcontainer.json in this directory.
+# SandboxWarmPool labelled podide.sharedinbox.de/enabled. In an overlay,
+# set PODIDE_SSH_USER_CA to the gateway's CA and pin the image version.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: podide-workspaces

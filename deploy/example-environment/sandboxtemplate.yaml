@@ -17,9 +17,9 @@ spec:
       # runtimeClassName: gvisor
       containers:
         - name: workspace
-          # Built from devcontainer.json next to this file, e.g. with
-          # devcontainer build --image-name ghcr.io/you/podide-debian.
-          image: ghcr.io/you/podide-debian:latest
+          # Built from devcontainer.json next to this file by
+          # .github/workflows/image.yml; pin a version in your overlay.
+          image: ghcr.io/guettli/podide-example-debian:latest
           # Root step first, then sshd as the workspace user.
           command: [/bin/sh, -c]
           args:
@@ -34,10 +34,10 @@ spec:
             # OOM kill), so clients do not see a changed host key.
             - name: PODIDE_SSHD_DIR
               value: /var/lib/podide/sshd
-            # Alternatively to the image's build option userCaKey, the CA can
-            # come from here (no image rebuild on rotation):
-            # - name: PODIDE_SSH_USER_CA
-            #   value: ssh-ed25519 AAAA... podide-ca
+            # The gateway's user CA (GET <gateway>/api/v1/ssh/user-ca); the
+            # example image has none built in. Set it in your overlay.
+            - name: PODIDE_SSH_USER_CA
+              value: REPLACE with the gateway's user CA public key
           ports:
             - name: ssh
               containerPort: 2222
