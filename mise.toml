@@ -2,6 +2,7 @@
 # commit hook, with the tools pinned here (jdx/mise-action installs them).
 [tools]
 go = "1.26.11"
+node = "24.22.3"
 "aqua:golangci/golangci-lint" = "2.15.0"
 "aqua:j178/prek" = "0.6.0"
 "aqua:koalaman/shellcheck" = "0.11.0"

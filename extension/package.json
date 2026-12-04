@@ -1,0 +1,100 @@
+{
+  "name": "podide",
+  "displayName": "podide",
+  "description": "Open Kubernetes workspace pods (agent-sandbox) with Remote-SSH: one link, one login.",
+  "version": "0.0.0-dev",
+  "publisher": "podide",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/guettli/podide"
+  },
+  "bugs": {
+    "url": "https://github.com/guettli/podide/issues"
+  },
+  "homepage": "https://github.com/guettli/podide#readme",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "remote",
+    "ssh",
+    "kubernetes",
+    "devcontainer",
+    "agent-sandbox"
+  ],
+  "extensionKind": [
+    "ui"
+  ],
+  "type": "module",
+  "main": "./dist/extension.cjs",
+  "activationEvents": [
+    "onUri"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": true
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "podide.open",
+        "title": "Open Workspace…",
+        "category": "podide"
+      },
+      {
+        "command": "podide.createWorkspace",
+        "title": "Create Workspace…",
+        "category": "podide"
+      },
+      {
+        "command": "podide.deleteWorkspace",
+        "title": "Delete Workspace…",
+        "category": "podide"
+      },
+      {
+        "command": "podide.login",
+        "title": "Sign In to a Gateway…",
+        "category": "podide"
+      },
+      {
+        "command": "podide.showLog",
+        "title": "Show Log",
+        "category": "podide"
+      }
+    ],
+    "configuration": {
+      "title": "podide",
+      "properties": {
+        "podide.cliPath": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "markdownDescription": "Path to the `podide` CLI. Empty: use the CLI this extension downloads (it checks the release checksum)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p . --noEmit",
+    "lint": "biome check .",
+    "test": "npm run build && node --test 'test/**/*.test.ts'",
+    "check": "npm run typecheck && npm run lint && npm test",
+    "package": "cp ../LICENSE LICENSE && npm run build -- --production && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.8",
+    "@types/node": "22.20.5",
+    "@types/vscode": "1.100.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "ovsx": "1.4.0",
+    "typescript": "7.0.2"
+  }
+}

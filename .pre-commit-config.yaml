@@ -59,3 +59,9 @@ repos:
         language: system
         files: (\.go|^go\.(mod|sum))$
         pass_filenames: false
+      - id: extension
+        name: VS Code extension (tsc, biome, tests)
+        entry: extension/scripts/check.sh
+        language: system
+        files: ^extension/
+        pass_filenames: false
