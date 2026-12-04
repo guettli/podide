@@ -74,8 +74,8 @@
         "podide.cliPath": {
           "type": "string",
           "default": "",
-          "scope": "application",
-          "markdownDescription": "Path to the `podide` CLI. Empty: use the CLI this extension downloads (it checks the release checksum)."
+          "scope": "machine",
+          "markdownDescription": "Path to the `podide` CLI on this machine. Empty: use the CLI this extension downloads (it checks the release checksum)."
         }
       }
     }

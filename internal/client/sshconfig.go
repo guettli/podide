@@ -38,11 +38,14 @@ func SelfCommand() (string, error) {
 // safePathRE is what a path in the ProxyCommand may contain. ssh hands the
 // command to a shell (or cmd.exe on Windows) and expands '%' in it, so
 // anything a shell or ssh would interpret is refused rather than escaped.
-var safePathRE = regexp.MustCompile(`^[A-Za-z0-9/._~:+@ -]+$`)
+// Letters and digits of any script are fine (C:/Users/Jürgen/...).
+var safePathRE = regexp.MustCompile(`^[\p{L}\p{N}/._~:+@ -]+$`)
 
 // quotePath makes path safe for a ProxyCommand: '/' instead of '\' on
 // Windows (ssh_config treats '\' as an escape; Windows accepts '/'), and
-// double quotes when it has a space, always on Windows.
+// double quotes only when it has a space. A quoted path ends up as \"…\"
+// inside the Match exec line, which OpenSSH before 8.7 (Windows 10 ships
+// 8.1) cannot parse, so paths without spaces stay unquoted everywhere.
 func quotePath(path string, windows bool) (string, error) {
 	if windows {
 		path = strings.ReplaceAll(path, `\`, "/")
@@ -50,7 +53,7 @@ func quotePath(path string, windows bool) (string, error) {
 	if !safePathRE.MatchString(path) {
 		return "", fmt.Errorf("path %q has characters that cannot go into ssh config; move it to a plain path", path)
 	}
-	if windows || strings.Contains(path, " ") {
+	if strings.Contains(path, " ") {
 		return `"` + path + `"`, nil
 	}
 	return path, nil

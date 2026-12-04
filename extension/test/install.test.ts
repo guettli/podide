@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fromTarGz, fromZip } from "../src/archive.ts";
-import { installCli, type ReleaseInfo, removeOtherVersions } from "../src/install.ts";
+import { installCli, older, type ReleaseInfo, removeOlderVersions } from "../src/install.ts";
 
 const binary = Buffer.from(`#!/bin/sh\necho podide ${"x".repeat(3000)}\n`);
 
@@ -86,9 +86,39 @@ test("installCli verifies and installs", async () => {
   await assert.rejects(installCli({ ...info, version: "" }, dir, "linux", "x64", fetcher), /cliPath/);
 
   await mkdir(join(dir, "1.0.0"));
+  await mkdir(join(dir, "1.10.0"));
   await mkdir(join(dir, "keepme"));
-  await removeOtherVersions(dir, "1.2.3");
+  await removeOlderVersions(dir, "1.2.3");
   await assert.rejects(stat(join(dir, "1.0.0")));
+  await stat(join(dir, "1.10.0")); // newer: another window's
   await stat(join(dir, "keepme"));
   await stat(bin);
+});
+
+test("older", () => {
+  assert.ok(older("0.9.9", "0.10.0"));
+  assert.ok(older("1.2.3", "1.2.4"));
+  assert.ok(!older("1.2.3", "1.2.3"));
+  assert.ok(!older("2.0.0", "1.99.99"));
+  assert.ok(!older("x", "1.0.0"));
+});
+
+test("installCli removes stale temp files", async () => {
+  const a = await archives();
+  const info: ReleaseInfo = {
+    version: "1.2.3",
+    baseUrl: "https://example.invalid/",
+    assets: { "linux-x64": { file: "podide_linux_amd64.tar.gz", sha256: sha256(a.tgz) } },
+  };
+  const versionDir = join(a.dir, "cli", "1.2.3");
+  await mkdir(versionDir, { recursive: true });
+  const stale = join(versionDir, "podide.abc.tmp");
+  const fresh = join(versionDir, "podide.def.tmp");
+  await writeFile(stale, "x");
+  await writeFile(fresh, "x");
+  const old = new Date(Date.now() - 3600_000);
+  await utimes(stale, old, old);
+  await installCli(info, join(a.dir, "cli"), "linux", "x64", async () => a.tgz);
+  await assert.rejects(stat(stale));
+  await stat(fresh); // maybe another window's install in progress
 });

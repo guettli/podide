@@ -202,9 +202,11 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
 
 ## 5. Open questions
 
-- Windows: the generated `ProxyCommand` and `Match exec` lines (always
-  quoted paths) are verified with OpenSSH on Linux only; they need a
-  smoke test with Win32-OpenSSH and VS Code.
+- Windows: the generated `ProxyCommand` and `Match exec` lines are
+  verified with OpenSSH on Linux only; they need a smoke test with
+  Win32-OpenSSH and VS Code. Paths are quoted only when they contain a
+  space; such a path in `Match exec` needs OpenSSH 8.7 or later (Windows
+  10 ships 8.1), so a user name with a space on Windows 10 is a known gap.
 - CA rotation: `/api/v1/ssh/user-ca` serves one key; rotation needs the
   old and new key trusted for one certificate lifetime.
 

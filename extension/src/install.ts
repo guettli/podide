@@ -78,6 +78,7 @@ export async function installCli(
     ? fromZip(archive, binaryName(platform))
     : fromTarGz(archive, binaryName(platform));
   await mkdir(versionDir, { recursive: true });
+  await removeStaleTemps(versionDir);
   // Write next to the target and rename: a concurrent install (a second
   // window) never sees a half-written binary.
   const tmp = `${bin}.${randomBytes(6).toString("hex")}.tmp`;
@@ -95,8 +96,32 @@ export async function installCli(
   return bin;
 }
 
-/** removeOtherVersions deletes CLI versions other than keep under dir. */
-export async function removeOtherVersions(dir: string, keep: string): Promise<void> {
+function parseVersion(v: string): number[] | undefined {
+  const m = /^([0-9]+)\.([0-9]+)\.([0-9]+)$/.exec(v);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : undefined;
+}
+
+/** older reports whether version a is lower than b. */
+export function older(a: string, b: string): boolean {
+  const x = parseVersion(a);
+  const y = parseVersion(b);
+  if (!x || !y) {
+    return false;
+  }
+  for (let i = 0; i < 3; i++) {
+    if ((x[i] ?? 0) !== (y[i] ?? 0)) {
+      return (x[i] ?? 0) < (y[i] ?? 0);
+    }
+  }
+  return false;
+}
+
+/**
+ * removeOlderVersions deletes CLI versions older than current under dir.
+ * On Windows a binary still running (an ssh-proxy) cannot be deleted;
+ * that version stays until a later start.
+ */
+export async function removeOlderVersions(dir: string, current: string): Promise<void> {
   let entries: string[];
   try {
     entries = await readdir(dir);
@@ -104,8 +129,32 @@ export async function removeOtherVersions(dir: string, keep: string): Promise<vo
     return;
   }
   for (const e of entries) {
-    if (e !== keep && /^[0-9]+\.[0-9]+\.[0-9]+$/.test(e)) {
+    if (older(e, current)) {
       await rm(join(dir, e), { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+}
+
+/** removeStaleTemps deletes temp files of installs that died midway. */
+async function removeStaleTemps(dir: string): Promise<void> {
+  let entries: string[];
+  try {
+    entries = await readdir(dir);
+  } catch {
+    return;
+  }
+  const cutoff = Date.now() - 10 * 60_000;
+  for (const e of entries) {
+    if (!e.endsWith(".tmp")) {
+      continue;
+    }
+    const p = join(dir, e);
+    try {
+      if ((await stat(p)).mtimeMs < cutoff) {
+        await rm(p, { force: true });
+      }
+    } catch {
+      // gone meanwhile
     }
   }
 }

@@ -3,11 +3,12 @@
 // palette. The podide CLI does the work; this extension installs it,
 // drives its login and opens the remote window.
 
+import { stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import * as vscode from "vscode";
 import { CliError, run, runJSON } from "./cli.ts";
 import releaseInfo from "./cli-release.json" with { type: "json" };
-import { installCli, removeOtherVersions } from "./install.ts";
+import { installCli, removeOlderVersions } from "./install.ts";
 import {
   aliasPrefix,
   type OpenLink,
@@ -183,12 +184,31 @@ async function pickServer(): Promise<string> {
 
 function cli(): Promise<string> {
   if (!cliPromise) {
-    cliPromise = resolveCli();
-    cliPromise.catch(() => {
-      cliPromise = undefined;
+    const p = resolveCli();
+    cliPromise = p;
+    p.catch(() => {
+      if (cliPromise === p) {
+        cliPromise = undefined;
+      }
     });
   }
   return cliPromise;
+}
+
+/**
+ * cliChecked is cli(), but resolves again when the binary is gone: a
+ * window of a newer extension version may have removed this one's CLI.
+ */
+async function cliChecked(): Promise<string> {
+  const bin = await cli();
+  try {
+    await stat(bin);
+    return bin;
+  } catch {
+    log.warn(`${bin} is gone; resolving the CLI again`);
+    cliPromise = undefined;
+    return cli();
+  }
 }
 
 async function resolveCli(): Promise<string> {
@@ -204,19 +224,28 @@ async function resolveCli(): Promise<string> {
   log.info(`CLI ${releaseInfo.version}: ${bin}`);
   // Older versions are only referenced by ssh config that config-ssh
   // rewrites for every known gateway first.
-  void refreshSSHConfigs(bin).then(() => removeOtherVersions(dir, releaseInfo.version));
+  // Point the ssh config of every known gateway at this CLI before anything
+  // else writes it, and remove older versions only when that worked: ssh
+  // config may still name them otherwise. Newer versions are kept, they
+  // belong to a window that already updated the extension.
+  if (await refreshSSHConfigs(bin)) {
+    await removeOlderVersions(dir, releaseInfo.version);
+  }
   return bin;
 }
 
 /** refreshSSHConfigs points every known gateway's ssh config at bin. */
-async function refreshSSHConfigs(bin: string): Promise<void> {
+async function refreshSSHConfigs(bin: string): Promise<boolean> {
+  let ok = true;
   for (const server of knownServers()) {
     try {
       await run(bin, ["config-ssh", "--server", server, "--alias-prefix", aliasPrefix(server)], { log: logLine });
     } catch (err) {
+      ok = false;
       log.warn(`config-ssh for ${server}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
+  return ok;
 }
 
 function logLine(line: string): void {
@@ -228,7 +257,7 @@ function logLine(line: string): void {
  * or the gateway rejected it), signs in and runs f once more.
  */
 async function withSignIn<T>(server: string, f: (bin: string) => Promise<T>): Promise<T> {
-  const bin = await cli();
+  const bin = await cliChecked();
   try {
     return await f(bin);
   } catch (err) {
@@ -241,7 +270,7 @@ async function withSignIn<T>(server: string, f: (bin: string) => Promise<T>): Pr
 }
 
 async function login(server: string): Promise<void> {
-  const bin = await cli();
+  const bin = await cliChecked();
   const controller = new AbortController();
   let opened = false;
   let failure: string | undefined;
@@ -469,7 +498,12 @@ async function openFlow(link: OpenLink): Promise<void> {
     if (!w) {
       const choice = await vscode.window.showInformationMessage(
         `You have no workspace ${link.workspace} on ${server}. Create it?`,
-        { modal: true },
+        {
+          modal: true,
+          detail: link.environment
+            ? `The link asks for environment ${link.environment}.`
+            : "You will pick its environment next.",
+        },
         "Create",
       );
       if (choice !== "Create") {
