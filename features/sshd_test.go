@@ -200,3 +200,19 @@ func TestPodideSSHDPrincipalList(t *testing.T) {
 	}
 	refused(t, addr, certSigner(t, ca, "carol"), "carol")
 }
+
+func TestPodideSSHDRejectsInvalidCA(t *testing.T) {
+	needSSHD(t)
+	cmd := exec.Command(filepath.Join("src", "sshd", "podide-sshd"))
+	cmd.Env = append(os.Environ(),
+		"HOME="+t.TempDir(),
+		"PODIDE_SSHD_PORT="+strconv.Itoa(freePort(t)),
+		"PODIDE_SSHD_USER_FILE=/nonexistent",
+		"PODIDE_SSH_USER_CA=REPLACE with the gateway's user CA public key",
+		"PODIDE_SSH_PRINCIPALS=podide-x",
+	)
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "not an SSH public key") {
+		t.Errorf("err = %v, output:\n%s", err, out)
+	}
+}

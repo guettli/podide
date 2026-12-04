@@ -66,6 +66,12 @@ else
 	echo "podide-sshd: no user CA: set \$PODIDE_SSH_USER_CA or the feature option userCaKey" >&2
 	exit 1
 fi
+# sshd does not check TrustedUserCAKeys at startup; a placeholder would
+# only show as failing logins.
+if ! ssh-keygen -l -f "$ca" >/dev/null 2>&1; then
+	echo "podide-sshd: the user CA is not an SSH public key: $(head -c 80 "$ca")" >&2
+	exit 1
+fi
 
 principals="$dir/principals"
 printf '%s\n' "${PODIDE_SSH_PRINCIPALS:-}" | awk '{ for (i = 1; i <= NF; i++) print $i }' | grep -E '^[A-Za-z0-9._@-]+$' >"$principals" || true
