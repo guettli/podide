@@ -505,8 +505,9 @@ func (wb *web) openLink(workspace, env string) template.URL {
 	if env != "" {
 		q.Set("environment", env)
 	}
-	// html/template drops URLs with a scheme other than http(s) and mailto;
-	// this one is built here from checked names, so it is safe to mark.
+	// html/template drops URLs with a scheme other than http(s) and mailto.
+	// The scheme is fixed and the values are query-encoded, so it is safe
+	// to mark; the extension checks the names again.
 	return template.URL("vscode://podide.podide/open?" + q.Encode()) //nolint:gosec // see above
 }
 
@@ -520,7 +521,7 @@ func (wb *web) workspacesPage(w http.ResponseWriter, r *http.Request) {
 	list, err := wb.manager.List(ctx, s.Owner)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "list workspaces", "err", err)
-		wb.page(w, http.StatusBadGateway, pageData{User: s.Name, Error: "Could not list your workspaces; see the gateway log.", Retry: true})
+		wb.page(w, http.StatusBadGateway, pageData{User: s.Name, Error: "Could not list your workspaces; see the gateway log. Reload the page to try again."})
 		return
 	}
 	envs, err := wb.manager.Environments(ctx)
@@ -540,8 +541,9 @@ func (wb *web) workspacesPage(w http.ResponseWriter, r *http.Request) {
 		default:
 			row.Status = "starting"
 			if ws.Reason != "" {
-				row.Status += " (" + ws.Reason + ")"
+				row.Status += " (" + shorten(ws.Reason, 80) + ")"
 			}
+			// ssh-proxy waits while the workspace starts.
 			row.Open = wb.openLink(ws.Name, "")
 		}
 		d.Workspaces = append(d.Workspaces, row)
@@ -550,4 +552,12 @@ func (wb *web) workspacesPage(w http.ResponseWriter, r *http.Request) {
 		d.Environments = append(d.Environments, environmentRow{Name: e.Name, Description: e.Description, Create: wb.openLink("", e.Name)})
 	}
 	wb.page(w, http.StatusOK, d)
+}
+
+// shorten cuts s to at most n runes.
+func shorten(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n-1]) + "…"
+	}
+	return s
 }

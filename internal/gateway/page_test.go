@@ -67,7 +67,7 @@ func TestWorkspacesPage(t *testing.T) {
 		list: map[string][]workspace.Workspace{
 			"https://idp#alice": {
 				{Name: "dev", Environment: "go", Ready: true},
-				{Name: "new", Environment: "go", Reason: "<b>pulling</b>"},
+				{Name: "new", Environment: "go", Reason: "<b>pulling</b>: " + strings.Repeat("x", 200)},
 				{Name: "old", Environment: "go", Deleting: true},
 			},
 			"https://idp#bob": {{Name: "bobs", Environment: "go", Ready: true}},
@@ -99,6 +99,9 @@ func TestWorkspacesPage(t *testing.T) {
 	}
 	if strings.Contains(page, "<b>pulling") || !strings.Contains(page, "&lt;b&gt;pulling") {
 		t.Errorf("reason not escaped:\n%s", page)
+	}
+	if strings.Contains(page, strings.Repeat("x", 80)) {
+		t.Errorf("long reason not shortened:\n%s", page)
 	}
 	if strings.Contains(page, "bobs") {
 		t.Errorf("another owner's workspace shown:\n%s", page)
