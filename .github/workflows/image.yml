@@ -57,11 +57,12 @@ jobs:
           # Build with this commit's sshd feature, not the published one:
           # a tag's image must not race release.yml's feature job, and main
           # should test the feature it was rebuilt for.
+          # (Local features must live in the .devcontainer folder.)
           build=$RUNNER_TEMP/example
-          mkdir -p "$build"
-          cp -r features/src/sshd "$build/sshd"
-          sed 's|"ghcr.io/guettli/podide/sshd:0"|"./sshd"|' deploy/example-environment/devcontainer.json >"$build/devcontainer.json"
-          grep -q '"./sshd"' "$build/devcontainer.json"
+          mkdir -p "$build/.devcontainer"
+          cp -r features/src/sshd "$build/.devcontainer/sshd"
+          sed 's|"ghcr.io/guettli/podide/sshd:0"|"./sshd"|' deploy/example-environment/devcontainer.json >"$build/.devcontainer/devcontainer.json"
+          grep -q '"./sshd"' "$build/.devcontainer/devcontainer.json"
           if [ -n "$tags" ]; then
             args="--push true --platform linux/amd64,linux/arm64"
             for t in $tags; do args="$args --image-name $image:$t"; done
@@ -71,7 +72,7 @@ jobs:
           # shellcheck disable=SC2086
           npx --yes @devcontainers/cli@0.91.0 build \
             --workspace-folder "$build" \
-            --config "$build/devcontainer.json" \
+            --config "$build/.devcontainer/devcontainer.json" \
             --label org.opencontainers.image.source=https://github.com/guettli/podide \
             --label "org.opencontainers.image.description=podide example workspace: Debian with the podide sshd feature" \
             $args
