@@ -125,77 +125,98 @@ type createRequest struct {
 	Environment string `json:"environment"`
 }
 
+// apiError is a failed create or delete: the HTTP status, a message for
+// humans and a code for clients.
+type apiError struct {
+	status    int
+	msg, code string
+}
+
+var errBackend = &apiError{http.StatusBadGateway, "the cluster did not answer as expected; see the gateway log", "backend-error"}
+
 func (g *Gateway) createWorkspace(w http.ResponseWriter, r *http.Request, p Principal) {
 	var req createRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body", "")
 		return
 	}
-	generated := req.Name == ""
-	if generated {
-		req.Name = randomWorkspaceName()
-	}
-	if !workspace.ValidName(req.Name) {
-		writeError(w, http.StatusBadRequest, "a workspace name has 1-40 lowercase letters, digits and single dashes, starts with a letter and ends with a letter or digit", "invalid-name")
+	ws, e := g.create(r.Context(), p.Owner, req.Name, req.Environment)
+	if e != nil {
+		writeError(w, e.status, e.msg, e.code)
 		return
 	}
-	defer g.createLocks.lock(p.Owner)()
-	existing, err := g.cfg.Manager.List(r.Context(), p.Owner)
-	if err != nil {
-		g.backendError(w, r, "list workspaces", err)
-		return
-	}
-	if len(existing) >= g.cfg.MaxWorkspaces {
-		writeError(w, http.StatusConflict, "you have reached the limit of workspaces; delete one first", "too-many-workspaces")
-		return
-	}
-	ws, err := g.cfg.Manager.Create(r.Context(), req.Name, req.Environment, p.Owner)
-	for attempt := 0; generated && errors.Is(err, workspace.ErrExists) && attempt < 3; attempt++ {
-		req.Name = randomWorkspaceName()
-		ws, err = g.cfg.Manager.Create(r.Context(), req.Name, req.Environment, p.Owner)
-	}
-	switch {
-	case errors.Is(err, workspace.ErrUnknownEnvironment):
-		writeError(w, http.StatusBadRequest, "unknown environment; see podide environments", "unknown-environment")
-		return
-	case errors.Is(err, workspace.ErrEnvironmentUnusable):
-		slog.ErrorContext(r.Context(), "environment misconfigured", "environment", req.Environment, "err", err)
-		writeError(w, http.StatusConflict, "environment "+req.Environment+" is not set up for podide; tell the administrator (details in the gateway log)", "environment-unusable")
-		return
-	case errors.Is(err, workspace.ErrExists):
-		writeError(w, http.StatusConflict, "you already have a workspace named "+req.Name+" (it may still be being deleted)", "name-taken")
-		return
-	case err != nil:
-		g.backendError(w, r, "create workspace", err)
-		return
-	}
-	slog.InfoContext(r.Context(), "workspace created", "workspace", ws.Name, "environment", ws.Environment, "owner", p.Owner)
 	writeJSON(w, http.StatusCreated, toAPI(*ws))
 }
 
-func (g *Gateway) deleteWorkspace(w http.ResponseWriter, r *http.Request, p Principal) {
-	name := r.PathValue("name")
-	ws, err := g.cfg.Manager.Get(r.Context(), p.Owner, name)
+// create creates a workspace for owner; an empty name gets a random one.
+// The API and the web page share it.
+func (g *Gateway) create(ctx context.Context, owner, name, environment string) (*workspace.Workspace, *apiError) {
+	generated := name == ""
+	if generated {
+		name = randomWorkspaceName()
+	}
+	if !workspace.ValidName(name) {
+		return nil, &apiError{http.StatusBadRequest, "a workspace name has 1-40 lowercase letters, digits and single dashes, starts with a letter and ends with a letter or digit", "invalid-name"}
+	}
+	defer g.createLocks.lock(owner)()
+	existing, err := g.cfg.Manager.List(ctx, owner)
+	if err != nil {
+		slog.ErrorContext(ctx, "list workspaces", "err", err)
+		return nil, errBackend
+	}
+	if len(existing) >= g.cfg.MaxWorkspaces {
+		return nil, &apiError{http.StatusConflict, "you have reached the limit of workspaces; delete one first", "too-many-workspaces"}
+	}
+	ws, err := g.cfg.Manager.Create(ctx, name, environment, owner)
+	for attempt := 0; generated && errors.Is(err, workspace.ErrExists) && attempt < 3; attempt++ {
+		name = randomWorkspaceName()
+		ws, err = g.cfg.Manager.Create(ctx, name, environment, owner)
+	}
 	switch {
-	case errors.Is(err, workspace.ErrNotFound), err == nil && ws.Owner != p.Owner:
-		writeError(w, http.StatusNotFound, "workspace "+name+" not found", "workspace-not-found")
-		return
+	case errors.Is(err, workspace.ErrUnknownEnvironment):
+		return nil, &apiError{http.StatusBadRequest, "unknown environment; see podide environments", "unknown-environment"}
+	case errors.Is(err, workspace.ErrEnvironmentUnusable):
+		slog.ErrorContext(ctx, "environment misconfigured", "environment", environment, "err", err)
+		return nil, &apiError{http.StatusConflict, "environment " + environment + " is not set up for podide; tell the administrator (details in the gateway log)", "environment-unusable"}
+	case errors.Is(err, workspace.ErrExists):
+		return nil, &apiError{http.StatusConflict, "you already have a workspace named " + name + " (it may still be being deleted)", "name-taken"}
 	case err != nil:
-		g.backendError(w, r, "get workspace", err)
-		return
-	case ws.Deleting:
-		w.WriteHeader(http.StatusNoContent)
+		slog.ErrorContext(ctx, "create workspace", "err", err)
+		return nil, errBackend
+	}
+	slog.InfoContext(ctx, "workspace created", "workspace", ws.Name, "environment", ws.Environment, "owner", owner)
+	return ws, nil
+}
+
+func (g *Gateway) deleteWorkspace(w http.ResponseWriter, r *http.Request, p Principal) {
+	if e := g.remove(r.Context(), p.Owner, r.PathValue("name")); e != nil {
+		writeError(w, e.status, e.msg, e.code)
 		return
 	}
-	err = g.cfg.Manager.Delete(r.Context(), ws)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// remove deletes owner's workspace name; deleting one that is already
+// being deleted succeeds.
+func (g *Gateway) remove(ctx context.Context, owner, name string) *apiError {
+	ws, err := g.cfg.Manager.Get(ctx, owner, name)
+	switch {
+	case errors.Is(err, workspace.ErrNotFound), err == nil && ws.Owner != owner:
+		return &apiError{http.StatusNotFound, "workspace " + name + " not found", "workspace-not-found"}
+	case err != nil:
+		slog.ErrorContext(ctx, "get workspace", "err", err)
+		return errBackend
+	case ws.Deleting:
+		return nil
+	}
+	err = g.cfg.Manager.Delete(ctx, ws)
 	switch {
 	case errors.Is(err, workspace.ErrChanged):
-		writeError(w, http.StatusConflict, "workspace "+name+" was replaced meanwhile; list and try again", "workspace-changed")
-		return
+		return &apiError{http.StatusConflict, "workspace " + name + " was replaced meanwhile; list and try again", "workspace-changed"}
 	case err != nil && !errors.Is(err, workspace.ErrNotFound):
-		g.backendError(w, r, "delete workspace", err)
-		return
+		slog.ErrorContext(ctx, "delete workspace", "err", err)
+		return errBackend
 	}
-	slog.InfoContext(r.Context(), "workspace deleted", "workspace", name, "owner", p.Owner)
-	w.WriteHeader(http.StatusNoContent)
+	slog.InfoContext(ctx, "workspace deleted", "workspace", name, "owner", owner)
+	return nil
 }

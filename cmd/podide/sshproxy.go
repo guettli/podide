@@ -30,8 +30,11 @@ func newSSHProxyCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var ws string
 			if hostAlias != "" {
-				var err error
-				if ws, err = client.ParseHostAlias(hostAlias, aliasPrefix); err != nil {
+				prefix, err := client.ResolvePrefix(aliasPrefix, opts.Server)
+				if err != nil {
+					return err
+				}
+				if ws, err = client.ParseHostAlias(hostAlias, prefix); err != nil {
 					return err
 				}
 			} else {
@@ -45,6 +48,6 @@ func newSSHProxyCmd() *cobra.Command {
 	f.StringVar(&opts.Server, "server", os.Getenv(client.EnvServer), "gateway URL, e.g. https://podide.example.com; default: $"+client.EnvServer)
 	f.StringVar(&opts.TokenFile, "token-file", "", "file holding the API token; default: ~/.config/podide/tokens/<host>")
 	f.StringVar(&hostAlias, "host-alias", "", "ssh host alias <prefix>--<workspace> naming the target (pass %n)")
-	f.StringVar(&aliasPrefix, "alias-prefix", client.DefaultAliasPrefix, "prefix of --host-alias; give each gateway its own")
+	f.StringVar(&aliasPrefix, "alias-prefix", "", "prefix of --host-alias; give each gateway its own; default: the gateway's host name")
 	return cmd
 }

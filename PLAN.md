@@ -188,7 +188,9 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
   checksums, attaches it to the GitHub release and publishes it when the
   `VSCE_PAT` / `OVSX_PAT` secrets exist.
 - Gateway page listing the user's workspaces with "Open in VS Code" links
-  and a "create" link per environment (done).
+  straight to Remote-SSH (`vscode://vscode-remote/ssh-remote+…`), so the
+  extension is optional; create and delete in the browser (done). The CLI's
+  default alias prefix is the gateway's host name, as in the extension.
 - Optional: workspace tree view in the side bar.
 - Publish to the Marketplace and Open VSX; test Cursor and VSCodium.
 - Done when: a new user gets from "install extension" to an open workspace

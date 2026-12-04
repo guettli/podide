@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,8 +18,54 @@ import (
 	"github.com/coder/websocket"
 )
 
-// DefaultAliasPrefix starts the ssh host aliases: podide--<workspace>.
-const DefaultAliasPrefix = "podide"
+// ResolvePrefix returns prefix, or AliasPrefix of server if prefix is
+// empty.
+func ResolvePrefix(prefix, server string) (string, error) {
+	if prefix != "" {
+		return prefix, nil
+	}
+	u, err := ParseServer(server)
+	if err != nil {
+		return "", err
+	}
+	return AliasPrefix(u), nil
+}
+
+// AliasPrefix is the default host alias prefix for a gateway: its host
+// name (podide.example.com--<workspace>), with a non-default port as
+// -<port>; a gateway with a path, or a host name that is no valid prefix,
+// gets podide-<12 hex digits of SHA-256 of the canonical URL>. The VS Code
+// extension and the gateway's web page compute the same, so links match the
+// ssh config.
+func AliasPrefix(u *url.URL) string {
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
+		port = ""
+	}
+	path := u.EscapedPath()
+	if path == "/" {
+		path = ""
+	}
+	if path == "" {
+		p := host
+		if port != "" {
+			p += "-" + port
+		}
+		if ValidAliasPrefix(p) {
+			return p
+		}
+	}
+	hostPort := host
+	if strings.Contains(host, ":") {
+		hostPort = "[" + host + "]"
+	}
+	if port != "" {
+		hostPort += ":" + port
+	}
+	sum := sha256.Sum256([]byte(u.Scheme + "://" + hostPort + path))
+	return "podide-" + hex.EncodeToString(sum[:])[:12]
+}
 
 // defaultStartWait covers a resume: the new Pod is usually up in seconds,
 // but its image may have to be pulled first.

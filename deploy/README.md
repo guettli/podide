@@ -123,9 +123,9 @@ if that matters to you.
 podide login --server https://podide.example.com
 podide environments
 podide workspace create dev --environment debian
-ssh vscode@podide--dev
+ssh vscode@podide.example.com--dev
 ```
 
 Or open `https://podide.example.com/` in a browser: it lists your
-workspaces with links that open them in VS Code (with the
-[extension](../extension/README.md)).
+workspaces with links that open them in VS Code (Remote-SSH, after
+`podide login`), and creates and deletes workspaces.
