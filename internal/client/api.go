@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,10 @@ import (
 	"regexp"
 	"time"
 )
+
+// ErrUnauthorized means the gateway rejected the token (expired or
+// revoked).
+var ErrUnauthorized = errors.New("the gateway rejected the token: run podide login")
 
 // API calls the gateway's workspace API with the stored token.
 type API struct {
@@ -123,7 +128,7 @@ func (a *API) Create(ctx context.Context, name, environment string) (*Workspace,
 		return nil, err
 	}
 	if !out.clean() {
-		return nil, fmt.Errorf("the gateway answered with an invalid workspace name")
+		return nil, fmt.Errorf("the gateway created a workspace but answered with an invalid name; ask its operator")
 	}
 	return &out, nil
 }
@@ -163,10 +168,14 @@ func (a *API) do(ctx context.Context, method, path string, body, out any) error 
 		var e struct {
 			Error string `json:"error"`
 		}
+		msg := fmt.Sprintf("%s %s: %s", method, path, printable(resp.Status))
 		if json.Unmarshal(data, &e) == nil && e.Error != "" {
-			return fmt.Errorf("%s (%d)", printable(e.Error), resp.StatusCode)
+			msg = fmt.Sprintf("%s (%d)", printable(e.Error), resp.StatusCode)
 		}
-		return fmt.Errorf("%s %s: %s", method, path, printable(resp.Status))
+		if resp.StatusCode == http.StatusUnauthorized {
+			return fmt.Errorf("%w: %s", ErrUnauthorized, msg)
+		}
+		return errors.New(msg)
 	}
 	if out == nil || resp.StatusCode == http.StatusNoContent {
 		return nil

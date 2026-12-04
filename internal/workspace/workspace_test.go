@@ -219,22 +219,10 @@ func TestEnvironmentUserAndFolder(t *testing.T) {
 	s, kc := newStore(t, good, badUser, badFolder, template("t", extv1beta1.EnvVarsInjectionPolicyAllowed, main))
 	ctx := context.Background()
 
+	// Pools with invalid annotations are not offered: Create refuses them.
 	envs, err := s.Environments(ctx)
-	if err != nil || len(envs) != 3 {
+	if err != nil || len(envs) != 1 || envs[0].Name != "good" || envs[0].SSHUser != "vscode" || envs[0].Folder != "/home/vscode/src" {
 		t.Fatalf("environments: %+v %v", envs, err)
-	}
-	byName := map[string]Environment{}
-	for _, e := range envs {
-		byName[e.Name] = e
-	}
-	if e := byName["good"]; e.SSHUser != "vscode" || e.Folder != "/home/vscode/src" {
-		t.Errorf("good: %+v", e)
-	}
-	if e := byName["bad-user"]; e.SSHUser != "" {
-		t.Errorf("invalid user shown: %+v", e)
-	}
-	if e := byName["bad-folder"]; e.Folder != "" {
-		t.Errorf("invalid folder shown: %+v", e)
 	}
 	for _, env := range []string{"bad-user", "bad-folder"} {
 		if _, err := s.Create(ctx, "x", env, "alice"); !errors.Is(err, ErrEnvironmentUnusable) {

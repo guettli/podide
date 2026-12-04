@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -518,6 +519,7 @@ func TestLoginChecksStartAnswer(t *testing.T) {
 		"foreign url":  {"https://evil.example/cli-login", "BCDF-GHJK", "outside"},
 		"userinfo url": {"{{srv}}@evil.example/cli-login", "BCDF-GHJK", "outside"},
 		"bad code":     {"{{srv}}/cli-login", "<script>", "invalid login code"},
+		"other port":   {"http://127.0.0.1:1/cli-login", "BCDF-GHJK", "outside"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var srv *httptest.Server
@@ -537,5 +539,32 @@ func TestLoginChecksStartAnswer(t *testing.T) {
 				t.Errorf("err = %v, OnCode called = %v", err, called)
 			}
 		})
+	}
+}
+
+func TestSameOrigin(t *testing.T) {
+	for server, cases := range map[string]map[string]bool{
+		"https://podide.example.com": {
+			"https://podide.example.com/cli-login":     true,
+			"https://PODIDE.example.com:443/cli-login": true,
+			"HTTPS://podide.example.com/cli-login":     true,
+			"http://podide.example.com/cli-login":      false,
+			"https://podide.example.com:8443/x":        false,
+			"https://evil.example/cli-login":           false,
+			"https://u@podide.example.com/cli-login":   false,
+		},
+		"https://Podide.Example.com:443": {"https://podide.example.com/cli-login": true},
+		"http://127.0.0.1:8080":          {"http://127.0.0.1:8080/cli-login": true, "http://127.0.0.1/cli-login": false},
+	} {
+		su, err := url.Parse(server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for raw, want := range cases {
+			got, err := sameOrigin(su, raw)
+			if (err == nil) != want {
+				t.Errorf("sameOrigin(%s, %s) = %q, %v; want ok=%v", server, raw, got, err, want)
+			}
+		}
 	}
 }

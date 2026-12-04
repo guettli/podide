@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -41,17 +42,40 @@ func fakeGateway(t *testing.T) *httptest.Server {
 	return srv
 }
 
+// run returns stdout; it fails the test on an error or stderr output.
 func run(t *testing.T, args ...string) string {
 	t.Helper()
-	var out bytes.Buffer
+	var out, errOut bytes.Buffer
 	cmd := newRootCmd()
 	cmd.SetOut(&out)
-	cmd.SetErr(&out)
+	cmd.SetErr(&errOut)
 	cmd.SetArgs(args)
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("%v: %v\n%s", args, err, out.String())
+	if err := cmd.Execute(); err != nil || errOut.Len() > 0 {
+		t.Fatalf("%v: %v\nstdout:\n%s\nstderr:\n%s", args, err, out.String(), errOut.String())
 	}
 	return out.String()
+}
+
+func TestExitCodeSignIn(t *testing.T) {
+	srv := fakeGateway(t)
+	dir := t.TempDir()
+	wrong := filepath.Join(dir, "wrong")
+	if err := client.WriteToken(wrong, "pdt_wrongwrongwrongwrongwrong"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tokenFile := range []string{filepath.Join(dir, "missing"), wrong} {
+		cmd := newRootCmd()
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"workspace", "list", "--json", "--server", srv.URL, "--token-file", tokenFile})
+		err := cmd.Execute()
+		if code := exitCode(err); code != exitSignIn {
+			t.Errorf("%s: exit %d (%v), want %d", tokenFile, code, err, exitSignIn)
+		}
+	}
+	if code := exitCode(errors.New("other")); code != 1 {
+		t.Errorf("other error: exit %d", code)
+	}
 }
 
 func TestWorkspaceListJSON(t *testing.T) {

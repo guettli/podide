@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"sort"
 	"strings"
@@ -204,12 +205,15 @@ func (s *Store) Environments(ctx context.Context) ([]Environment, error) {
 	}
 	out := make([]Environment, 0, len(pools.Items))
 	for _, p := range pools.Items {
-		e := Environment{Name: p.Name, Description: p.Annotations[AnnotationDescription]}
-		if u := p.Annotations[AnnotationSSHUser]; validSSHUser(u) {
-			e.SSHUser = u
+		e := Environment{
+			Name: p.Name, Description: p.Annotations[AnnotationDescription],
+			SSHUser: p.Annotations[AnnotationSSHUser], Folder: p.Annotations[AnnotationFolder],
 		}
-		if f := p.Annotations[AnnotationFolder]; validFolder(f) {
-			e.Folder = f
+		if !validSSHUser(e.SSHUser) || !validFolder(e.Folder) {
+			// Create refuses it, so do not offer it.
+			slog.WarnContext(ctx, "SandboxWarmPool has an invalid ssh-user or folder annotation; not offered",
+				"pool", p.Name, "ssh-user", e.SSHUser, "folder", e.Folder)
+			continue
 		}
 		out = append(out, e)
 	}

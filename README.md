@@ -35,7 +35,9 @@ provider, check the code and approve. The token lands in
 
 `login`, `environments` and `workspace list|create` take `--json` for tools
 such as the VS Code extension; `login --json` prints the code as one JSON
-line and the result as another.
+line and the result as another. With `--json`, stdout carries only JSON;
+on failure podide prints the error to stderr and exits non-zero: 3 means
+"run podide login" (no token, or the gateway rejected it), 1 anything else.
 
 ## Development
 

@@ -78,7 +78,7 @@ Annotations on the SandboxWarmPool describe the environment to clients:
 |---|---|
 | `podide.sharedinbox.de/description` | shown by `podide environments` |
 | `podide.sharedinbox.de/ssh-user` | the image's login user (e.g. `vscode`); the VS Code extension connects as this user |
-| `podide.sharedinbox.de/folder` | the folder the IDE opens (e.g. `/home/vscode`) |
+| `podide.sharedinbox.de/folder` | the folder the IDE opens (e.g. `/workspaces`, where the example keeps work) |
 
 A workspace copies `ssh-user` and `folder` when it is created, so later
 changes to the pool do not affect existing workspaces.
