@@ -109,6 +109,14 @@ The example's `vscode` user has passwordless sudo, so it is root in its
 container; isolate workspaces with a sandboxing runtime such as gVisor
 (`runtimeClassName`).
 
+Network: the gateway's NetworkPolicy lets only the gateway reach port 2222
+of workspaces. What workspaces themselves may reach is up to the cluster;
+agent-sandbox's default policy allows the public internet but not
+cluster-internal addresses. If your nodes have public IPs, that includes
+the Kubernetes API server (workspaces have no ServiceAccount token, so it
+answers 401) and node ports: deny the node addresses in an egress policy
+if that matters to you.
+
 ## 4. Use it
 
 ```sh
@@ -117,3 +125,7 @@ podide environments
 podide workspace create dev --environment debian
 ssh vscode@podide--dev
 ```
+
+Or open `https://podide.example.com/` in a browser: it lists your
+workspaces with links that open them in VS Code (with the
+[extension](../extension/README.md)).

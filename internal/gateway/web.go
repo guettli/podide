@@ -40,12 +40,13 @@ type LoginConfig struct {
 }
 
 const (
-	sessionCookie = "podide_session"
-	flowCookie    = "podide_oidc"
-	sessionTTL    = 12 * time.Hour
-	flowTTL       = 10 * time.Minute
-	pollInterval  = 2 // seconds
-	loginPath     = "/cli-login"
+	sessionCookie  = "podide_session"
+	flowCookie     = "podide_oidc"
+	sessionTTL     = 12 * time.Hour
+	flowTTL        = 10 * time.Minute
+	pollInterval   = 2 // seconds
+	loginPath      = "/cli-login"
+	workspacesPath = "/workspaces"
 )
 
 type session struct {
@@ -61,10 +62,19 @@ type flow struct {
 	State    string `json:"s"`
 	Nonce    string `json:"n"`
 	Verifier string `json:"v"`
+	Next     string `json:"x,omitempty"` // a key of afterLogin
+}
+
+// afterLogin is where the browser may go after a login. The login takes a
+// key of this map, never a URL, so there is no open redirect to get wrong.
+var afterLogin = map[string]string{
+	"":           loginPath,
+	"workspaces": workspacesPath,
 }
 
 type web struct {
 	cfg       LoginConfig
+	manager   Manager // nil: no workspace page
 	cookies   *cookies
 	devices   *deviceLogins
 	approvals *approvals
@@ -90,8 +100,15 @@ func newWeb(cfg LoginConfig) *web {
 
 func (wb *web) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		if wb.manager != nil {
+			http.Redirect(w, r, workspacesPath, http.StatusSeeOther)
+			return
+		}
 		http.Redirect(w, r, loginPath, http.StatusSeeOther)
 	})
+	if wb.manager != nil {
+		mux.HandleFunc("GET "+workspacesPath, wb.workspacesPage)
+	}
 	mux.HandleFunc("GET /auth/login", wb.login)
 	mux.HandleFunc("GET /auth/callback", wb.callback)
 	mux.HandleFunc("POST /auth/logout", wb.logout)
@@ -101,11 +118,13 @@ func (wb *web) register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/cli-login/poll", wb.cliLoginPoll)
 }
 
-// After a login the browser always goes to the approval page: there is no
-// "next" parameter, so there is no open redirect to get wrong.
-
 func (wb *web) login(w http.ResponseWriter, r *http.Request) {
 	f := flow{State: randomString(24), Nonce: randomString(24), Verifier: randomString(48)}
+	if next := r.URL.Query().Get("next"); next != "" {
+		if _, ok := afterLogin[next]; ok {
+			f.Next = next
+		}
+	}
 	if err := wb.cookies.set(w, flowCookie, f, flowTTL); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -147,7 +166,11 @@ func (wb *web) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.InfoContext(r.Context(), "browser login", "owner", p.Owner, "name", p.Name)
-	http.Redirect(w, r, loginPath, http.StatusSeeOther)
+	next, ok := afterLogin[f.Next]
+	if !ok {
+		next = loginPath
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 func (wb *web) logout(w http.ResponseWriter, r *http.Request) {
@@ -161,11 +184,15 @@ func (wb *web) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 // requireSession returns the browser session, or redirects to the login
-// and returns false.
-func (wb *web) requireSession(w http.ResponseWriter, r *http.Request) (session, bool) {
+// (which comes back to next, a key of afterLogin) and returns false.
+func (wb *web) requireSession(w http.ResponseWriter, r *http.Request, next string) (session, bool) {
 	var s session
 	if err := wb.cookies.get(r, sessionCookie, &s); err != nil {
-		http.Redirect(w, r, "/auth/login", http.StatusFound)
+		target := "/auth/login"
+		if next != "" {
+			target += "?next=" + url.QueryEscape(next)
+		}
+		http.Redirect(w, r, target, http.StatusFound)
 		return session{}, false
 	}
 	return s, true
@@ -219,7 +246,7 @@ func limitKey(ip string) string {
 }
 
 func (wb *web) cliLoginPage(w http.ResponseWriter, r *http.Request) {
-	s, ok := wb.requireSession(w, r)
+	s, ok := wb.requireSession(w, r, "")
 	if !ok {
 		return
 	}
@@ -229,7 +256,7 @@ func (wb *web) cliLoginPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (wb *web) cliLoginSubmit(w http.ResponseWriter, r *http.Request) {
-	s, ok := wb.requireSession(w, r)
+	s, ok := wb.requireSession(w, r, "")
 	if !ok {
 		return
 	}
@@ -386,6 +413,20 @@ type pageData struct {
 	User, CSRF, Code, Client, IP, Started string
 	AskCode, Confirm, Retry               bool
 	Message, Error                        string
+
+	ShowWorkspaces bool
+	Workspaces     []workspaceRow
+	Environments   []environmentRow
+}
+
+type workspaceRow struct {
+	Name, Environment, Status string
+	Open                      template.URL // empty while it is being deleted
+}
+
+type environmentRow struct {
+	Name, Description string
+	Create            template.URL
 }
 
 var pageTmpl = template.Must(template.New("page").Parse(`<!doctype html>
@@ -396,6 +437,7 @@ body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding
 h1{font-size:1.4rem} input[name=code]{font:1.4rem ui-monospace,monospace;letter-spacing:.15em;width:11ch;text-transform:uppercase}
 button{font:inherit;padding:.4rem 1rem;margin-right:.5rem} .err{color:#b00020} .muted{color:#666;font-size:.9rem}
 dl{display:grid;grid-template-columns:auto 1fr;gap:.2rem 1rem} dt{color:#666}
+h2{font-size:1.1rem;margin-top:1.5rem} table{border-collapse:collapse;width:100%} th,td{text-align:left;padding:.25rem .5rem .25rem 0} th{color:#666;font-weight:normal}
 </style></head><body>
 <h1>podide</h1>
 {{if .User}}<p class="muted">Signed in as {{.User}}</p>{{end}}
@@ -421,6 +463,20 @@ If someone sent you this code, deny.</p>
 <button name="action" value="approve">Approve</button><button name="action" value="deny">Deny</button>
 </form>
 {{end}}
+{{if .ShowWorkspaces}}
+<h2>Your workspaces</h2>
+{{if .Workspaces}}<table>
+<tr><th>Name</th><th>Environment</th><th>Status</th><th></th></tr>
+{{range .Workspaces}}<tr><td><code>{{.Name}}</code></td><td>{{.Environment}}</td><td>{{.Status}}</td>
+<td>{{if .Open}}<a href="{{.Open}}">Open in VS Code</a>{{end}}</td></tr>
+{{end}}</table>{{else}}<p>You have no workspaces yet.</p>{{end}}
+{{if .Environments}}<h2>New workspace</h2>
+<ul>{{range .Environments}}<li><a href="{{.Create}}">Create in VS Code: {{.Name}}</a>{{if .Description}} <span class="muted">{{.Description}}</span>{{end}}</li>
+{{end}}</ul>{{end}}
+<p class="muted">The links need VS Code with the <a href="https://github.com/guettli/podide/releases/latest">podide extension</a>.
+In a terminal: <code>podide login</code>, then <code>ssh</code> to a workspace.</p>
+<form method="post" action="/auth/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button>Log out</button></form>
+{{end}}
 {{if .Retry}}<p><a href="/auth/login">Start again</a></p>{{end}}
 </body></html>
 `))
@@ -437,4 +493,61 @@ func (wb *web) page(w http.ResponseWriter, status int, d pageData) {
 	if err := pageTmpl.Execute(w, d); err != nil {
 		slog.Error("render page", "err", err)
 	}
+}
+
+// openLink is the extension's link for a workspace or, with env, for a new
+// workspace in that environment.
+func (wb *web) openLink(workspace, env string) template.URL {
+	q := url.Values{"server": {wb.cfg.ExternalURL.String()}}
+	if workspace != "" {
+		q.Set("workspace", workspace)
+	}
+	if env != "" {
+		q.Set("environment", env)
+	}
+	// html/template drops URLs with a scheme other than http(s) and mailto;
+	// this one is built here from checked names, so it is safe to mark.
+	return template.URL("vscode://podide.podide/open?" + q.Encode()) //nolint:gosec // see above
+}
+
+func (wb *web) workspacesPage(w http.ResponseWriter, r *http.Request) {
+	s, ok := wb.requireSession(w, r, "workspaces")
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	list, err := wb.manager.List(ctx, s.Owner)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "list workspaces", "err", err)
+		wb.page(w, http.StatusBadGateway, pageData{User: s.Name, Error: "Could not list your workspaces; see the gateway log.", Retry: true})
+		return
+	}
+	envs, err := wb.manager.Environments(ctx)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "list environments", "err", err)
+		envs = nil // the list of workspaces is still useful
+	}
+	d := pageData{User: s.Name, CSRF: s.CSRF, ShowWorkspaces: true}
+	for _, ws := range list {
+		row := workspaceRow{Name: ws.Name, Environment: ws.Environment}
+		switch {
+		case ws.Deleting:
+			row.Status = "deleting"
+		case ws.Ready:
+			row.Status = "ready"
+			row.Open = wb.openLink(ws.Name, "")
+		default:
+			row.Status = "starting"
+			if ws.Reason != "" {
+				row.Status += " (" + ws.Reason + ")"
+			}
+			row.Open = wb.openLink(ws.Name, "")
+		}
+		d.Workspaces = append(d.Workspaces, row)
+	}
+	for _, e := range envs {
+		d.Environments = append(d.Environments, environmentRow{Name: e.Name, Description: e.Description, Create: wb.openLink("", e.Name)})
+	}
+	wb.page(w, http.StatusOK, d)
 }

@@ -187,7 +187,8 @@ VS Code ─Remote-SSH─▶ ssh ─ProxyCommand: podide ssh-proxy─▶ HTTPS/We
 - Release: the release workflow packages the `.vsix` with the CLI
   checksums, attaches it to the GitHub release and publishes it when the
   `VSCE_PAT` / `OVSX_PAT` secrets exist.
-- Gateway page listing the user's workspaces with "Open in VS Code" links.
+- Gateway page listing the user's workspaces with "Open in VS Code" links
+  and a "create" link per environment (done).
 - Optional: workspace tree view in the side bar.
 - Publish to the Marketplace and Open VSX; test Cursor and VSCodium.
 - Done when: a new user gets from "install extension" to an open workspace
