@@ -33,6 +33,10 @@ provider, check the code and approve. The token lands in
 `ProxyCommand` runs `podide ssh-proxy`, which tunnels ssh through the gateway
 (HTTPS/WebSocket). VS Code Remote-SSH uses the same host alias.
 
+`login`, `environments` and `workspace list|create` take `--json` for tools
+such as the VS Code extension; `login --json` prints the code as one JSON
+line and the result as another.
+
 ## Development
 
 ```sh

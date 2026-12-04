@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -510,4 +511,31 @@ func TestSSHParsesBlock(t *testing.T) {
 func block4(command, server, prefix, tokenFile string) (string, error) {
 	return SSHBlock(BlockOptions{Command: command, Server: server, Prefix: prefix, TokenFile: tokenFile,
 		KeyFile: "/k/id_ed25519", CertFile: "/k/certs/gw-cert.pub"})
+}
+
+func TestLoginChecksStartAnswer(t *testing.T) {
+	for name, tc := range map[string]struct{ url, code, want string }{
+		"foreign url":  {"https://evil.example/cli-login", "BCDF-GHJK", "outside"},
+		"userinfo url": {"{{srv}}@evil.example/cli-login", "BCDF-GHJK", "outside"},
+		"bad code":     {"{{srv}}/cli-login", "<script>", "invalid login code"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"deviceCode": "d", "userCode": tc.code, "expiresIn": 60, "interval": 1,
+					"verificationUrl": strings.ReplaceAll(tc.url, "{{srv}}", srv.URL),
+				})
+			}))
+			defer srv.Close()
+			called := false
+			_, err := Login(context.Background(), io.Discard, LoginOptions{
+				Server: srv.URL, TokenFile: filepath.Join(t.TempDir(), "t"),
+				OnCode: func(string, string) { called = true },
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.want) || called {
+				t.Errorf("err = %v, OnCode called = %v", err, called)
+			}
+		})
+	}
 }

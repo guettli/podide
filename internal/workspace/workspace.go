@@ -43,6 +43,12 @@ const (
 	// from; AnnotationDescription describes one for them.
 	LabelEnabled          = Domain + "/enabled"
 	AnnotationDescription = Domain + "/description"
+	// AnnotationSSHUser is the login user of the environment's image
+	// (e.g. vscode), AnnotationFolder the folder an IDE opens. Both are
+	// set on the SandboxWarmPool and copied to each claim made from it,
+	// so a workspace keeps them when the pool changes.
+	AnnotationSSHUser = Domain + "/ssh-user"
+	AnnotationFolder  = Domain + "/folder"
 	// EnvPrincipals tells the workspace's sshd which certificate principal
 	// to accept (its AuthorizedPrincipalsFile).
 	EnvPrincipals = "PODIDE_SSH_PRINCIPALS"
@@ -74,6 +80,17 @@ var nameRE = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$`)
 // ValidName reports whether n can name a workspace.
 func ValidName(n string) bool { return nameRE.MatchString(n) && !strings.Contains(n, "--") }
 
+// sshUserRE is a portable Unix user name; folderRE an absolute path of
+// plain segments. Both end up in ssh and VS Code remote URIs.
+var (
+	sshUserRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+	folderRE  = regexp.MustCompile(`^(/[A-Za-z0-9_][A-Za-z0-9._-]{0,62}){1,16}$|^/$`)
+)
+
+// validSSHUser and validFolder accept "" (not set).
+func validSSHUser(u string) bool { return u == "" || sshUserRE.MatchString(u) }
+func validFolder(f string) bool  { return f == "" || folderRE.MatchString(f) }
+
 var dnsNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
 
 // ClaimName is the SandboxClaim of owner's workspace name.
@@ -98,6 +115,9 @@ type Workspace struct {
 	Ready  bool
 	PodIP  string
 	Reason string // why it is not ready, from the Ready condition
+	// SSHUser and Folder come from the environment; "" if it sets none.
+	SSHUser string
+	Folder  string
 }
 
 // Scheme knows the core types and agent-sandbox's extension types.
@@ -148,6 +168,12 @@ func fromClaim(c *extv1beta1.SandboxClaim) (Workspace, bool) {
 		Name: c.Labels[LabelName], ClaimName: c.Name, UID: c.UID, Owner: c.Annotations[AnnotationOwner],
 		Environment: c.Spec.WarmPoolRef.Name, Created: c.CreationTimestamp.Time, Deleting: c.DeletionTimestamp != nil,
 	}
+	if u := c.Annotations[AnnotationSSHUser]; validSSHUser(u) {
+		w.SSHUser = u
+	}
+	if f := c.Annotations[AnnotationFolder]; validFolder(f) {
+		w.Folder = f
+	}
 	cond := meta.FindStatusCondition(c.Status.Conditions, "Ready")
 	if cond != nil && cond.Status != metav1.ConditionTrue {
 		w.Reason = cond.Reason
@@ -166,6 +192,8 @@ func fromClaim(c *extv1beta1.SandboxClaim) (Workspace, bool) {
 type Environment struct {
 	Name        string
 	Description string
+	SSHUser     string // see AnnotationSSHUser; "" if unset or invalid
+	Folder      string
 }
 
 // Environments lists the offered warm pools.
@@ -176,7 +204,14 @@ func (s *Store) Environments(ctx context.Context) ([]Environment, error) {
 	}
 	out := make([]Environment, 0, len(pools.Items))
 	for _, p := range pools.Items {
-		out = append(out, Environment{Name: p.Name, Description: p.Annotations[AnnotationDescription]})
+		e := Environment{Name: p.Name, Description: p.Annotations[AnnotationDescription]}
+		if u := p.Annotations[AnnotationSSHUser]; validSSHUser(u) {
+			e.SSHUser = u
+		}
+		if f := p.Annotations[AnnotationFolder]; validFolder(f) {
+			e.Folder = f
+		}
+		out = append(out, e)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
@@ -251,13 +286,26 @@ func (s *Store) Create(ctx context.Context, name, environment, owner string) (*W
 	if err := checkTemplate(&tmpl); err != nil {
 		return nil, err
 	}
+	annotations := map[string]string{AnnotationOwner: owner}
+	for _, a := range []struct {
+		key   string
+		valid func(string) bool
+	}{{AnnotationSSHUser, validSSHUser}, {AnnotationFolder, validFolder}} {
+		v := pool.Annotations[a.key]
+		if !a.valid(v) {
+			return nil, fmt.Errorf("%w: SandboxWarmPool %s has an invalid %s annotation", ErrEnvironmentUnusable, pool.Name, a.key)
+		}
+		if v != "" {
+			annotations[a.key] = v
+		}
+	}
 	principal := sshca.OwnerPrincipal(owner)
 	c := &extv1beta1.SandboxClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        ClaimName(owner, name),
 			Namespace:   s.Namespace,
 			Labels:      map[string]string{LabelWorkspace: "true", LabelName: name, LabelOwnerPrincipal: principal},
-			Annotations: map[string]string{AnnotationOwner: owner},
+			Annotations: annotations,
 		},
 		Spec: extv1beta1.SandboxClaimSpec{
 			WarmPoolRef: extv1beta1.SandboxWarmPoolRef{Name: environment},

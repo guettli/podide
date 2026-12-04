@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"time"
 )
 
@@ -39,7 +40,9 @@ func NewAPI(server, tokenFile string) (*API, error) {
 // Environment is what workspaces can be created from.
 type Environment struct {
 	Name        string `json:"name"`
-	Description string `json:"description"`
+	Description string `json:"description,omitempty"`
+	SSHUser     string `json:"sshUser,omitempty"` // login user of the image; "" if unknown
+	Folder      string `json:"folder,omitempty"`  // folder an IDE should open; "" if unset
 }
 
 // Workspace is one of the caller's workspaces.
@@ -47,27 +50,82 @@ type Workspace struct {
 	Name        string    `json:"name"`
 	Environment string    `json:"environment"`
 	Ready       bool      `json:"ready"`
-	Deleting    bool      `json:"deleting"`
-	Reason      string    `json:"reason"`
+	Deleting    bool      `json:"deleting,omitempty"`
+	Reason      string    `json:"reason,omitempty"`
 	Created     time.Time `json:"created"`
+	SSHUser     string    `json:"sshUser,omitempty"`
+	Folder      string    `json:"folder,omitempty"`
+}
+
+// What the gateway sends ends up in terminals, ssh host names and VS
+// Code remote URIs: values that do not fit are dropped.
+var (
+	sshUserRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+	folderRE  = regexp.MustCompile(`^(/[A-Za-z0-9_][A-Za-z0-9._-]{0,62}){1,16}$|^/$`)
+	envNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
+)
+
+func cleanUserFolder(user, folder *string) {
+	if !sshUserRE.MatchString(*user) {
+		*user = ""
+	}
+	if !folderRE.MatchString(*folder) {
+		*folder = ""
+	}
+}
+
+func (w *Workspace) clean() bool {
+	cleanUserFolder(&w.SSHUser, &w.Folder)
+	if !envNameRE.MatchString(w.Environment) {
+		w.Environment = ""
+	}
+	w.Reason = printable(w.Reason)
+	return ValidWorkspace(w.Name)
 }
 
 // Environments lists what workspaces can be created from.
 func (a *API) Environments(ctx context.Context) ([]Environment, error) {
-	var out []Environment
-	return out, a.do(ctx, http.MethodGet, "/api/v1/environments", nil, &out)
+	var in []Environment
+	if err := a.do(ctx, http.MethodGet, "/api/v1/environments", nil, &in); err != nil {
+		return nil, err
+	}
+	out := make([]Environment, 0, len(in))
+	for _, e := range in {
+		if !envNameRE.MatchString(e.Name) {
+			continue
+		}
+		cleanUserFolder(&e.SSHUser, &e.Folder)
+		e.Description = printable(e.Description)
+		out = append(out, e)
+	}
+	return out, nil
 }
 
 // Workspaces lists the caller's workspaces.
 func (a *API) Workspaces(ctx context.Context) ([]Workspace, error) {
-	var out []Workspace
-	return out, a.do(ctx, http.MethodGet, "/api/v1/workspaces", nil, &out)
+	var in []Workspace
+	if err := a.do(ctx, http.MethodGet, "/api/v1/workspaces", nil, &in); err != nil {
+		return nil, err
+	}
+	out := make([]Workspace, 0, len(in))
+	for _, w := range in {
+		if w.clean() {
+			out = append(out, w)
+		}
+	}
+	return out, nil
 }
 
 // Create creates a workspace; name "" lets the gateway pick one.
 func (a *API) Create(ctx context.Context, name, environment string) (*Workspace, error) {
 	var out Workspace
-	return &out, a.do(ctx, http.MethodPost, "/api/v1/workspaces", map[string]string{"name": name, "environment": environment}, &out)
+	if err := a.do(ctx, http.MethodPost, "/api/v1/workspaces", map[string]string{"name": name, "environment": environment}, &out); err != nil {
+		return nil, err
+	}
+	if !out.clean() {
+		return nil, fmt.Errorf("the gateway answered with an invalid workspace name")
+	}
+	return &out, nil
 }
 
 // Delete deletes one of the caller's workspaces.

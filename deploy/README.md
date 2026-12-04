@@ -72,6 +72,17 @@ users can create workspaces from. Build the image from its
 with the gateway's CA from `GET /api/v1/ssh/user-ca`), push it, and set it
 in `sandboxtemplate.yaml`.
 
+Annotations on the SandboxWarmPool describe the environment to clients:
+
+| Annotation | Meaning |
+|---|---|
+| `podide.sharedinbox.de/description` | shown by `podide environments` |
+| `podide.sharedinbox.de/ssh-user` | the image's login user (e.g. `vscode`); the VS Code extension connects as this user |
+| `podide.sharedinbox.de/folder` | the folder the IDE opens (e.g. `/home/vscode`) |
+
+A workspace copies `ssh-user` and `folder` when it is created, so later
+changes to the pool do not affect existing workspaces.
+
 Workspaces are ephemeral: the example keeps the sshd host key and
 `/workspaces` in emptyDirs, which survive container restarts but not the
 pod. Keep work in git, or add `volumeClaimTemplates` to the template.

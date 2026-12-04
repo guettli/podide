@@ -2,8 +2,10 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,11 +20,31 @@ import (
 // apiFlags are the flags every API command takes.
 type apiFlags struct {
 	server, tokenFile, prefix string
+	json                      bool
 }
 
 func (f *apiFlags) add(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.server, "server", os.Getenv(client.EnvServer), "gateway URL; default: $"+client.EnvServer)
 	cmd.Flags().StringVar(&f.tokenFile, "token-file", "", "file holding the API token; default: ~/.config/podide/tokens/<host>")
+}
+
+func (f *apiFlags) addJSON(cmd *cobra.Command) {
+	cmd.Flags().BoolVar(&f.json, "json", false, "print JSON (for tools such as the VS Code extension)")
+}
+
+// writeJSON prints v as indented JSON.
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+// sshHost is how ssh reaches workspace name: [user@]<prefix>--<name>.
+func sshHost(prefix, user, name string) string {
+	if user != "" {
+		return user + "@" + prefix + "--" + name
+	}
+	return prefix + "--" + name
 }
 
 func (f *apiFlags) api() (*client.API, error) { return client.NewAPI(f.server, f.tokenFile) }
@@ -43,6 +65,9 @@ func newEnvironmentsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if f.json {
+				return writeJSON(cmd.OutOrStdout(), envs)
+			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 			_, _ = fmt.Fprintln(tw, "NAME\tDESCRIPTION")
 			for _, e := range envs {
@@ -52,6 +77,7 @@ func newEnvironmentsCmd() *cobra.Command {
 		},
 	}
 	f.add(cmd)
+	f.addJSON(cmd)
 	return cmd
 }
 
@@ -81,6 +107,9 @@ func newWorkspaceListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if f.json {
+				return writeJSON(cmd.OutOrStdout(), list)
+			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 			_, _ = fmt.Fprintln(tw, "NAME\tENVIRONMENT\tSTATUS\tSSH HOST")
 			for _, w := range list {
@@ -94,13 +123,14 @@ func newWorkspaceListCmd() *cobra.Command {
 						status += " (" + w.Reason + ")"
 					}
 				}
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s--%s\n", w.Name, w.Environment, status, f.prefix, w.Name)
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", w.Name, w.Environment, status, sshHost(f.prefix, w.SSHUser, w.Name))
 			}
 			return tw.Flush()
 		},
 	}
 	f.add(cmd)
 	cmd.Flags().StringVar(&f.prefix, "alias-prefix", client.DefaultAliasPrefix, "host alias prefix of the ssh config")
+	f.addJSON(cmd)
 	return cmd
 }
 
@@ -124,14 +154,22 @@ func newWorkspaceCreateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created %s. It starts in the background (see podide workspace list).\n"+
-				"Connect with ssh <login>@%s--%s, where <login> is the user of the environment's image (often vscode).\n", w.Name, f.prefix, w.Name)
+			if f.json {
+				return writeJSON(cmd.OutOrStdout(), w)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created %s. It starts in the background (see podide workspace list).\n", w.Name)
+			if w.SSHUser != "" {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Connect with: ssh %s\n", sshHost(f.prefix, w.SSHUser, w.Name))
+			} else {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Connect with ssh <login>@%s, where <login> is the user of the environment's image (often vscode).\n", sshHost(f.prefix, "", w.Name))
+			}
 			return nil
 		},
 	}
 	f.add(cmd)
 	cmd.Flags().StringVarP(&env, "environment", "e", "", "environment to create it from (see podide environments)")
 	cmd.Flags().StringVar(&f.prefix, "alias-prefix", client.DefaultAliasPrefix, "host alias prefix of the ssh config")
+	f.addJSON(cmd)
 	_ = cmd.MarkFlagRequired("environment")
 	return cmd
 }

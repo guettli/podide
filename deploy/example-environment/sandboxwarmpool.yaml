@@ -6,6 +6,8 @@ metadata:
     podide.sharedinbox.de/enabled: "true"
   annotations:
     podide.sharedinbox.de/description: Debian with the devcontainer base tools
+    podide.sharedinbox.de/ssh-user: vscode
+    podide.sharedinbox.de/folder: /home/vscode
 spec:
   # Workspaces carry the owner's principal in their env, which makes
   # agent-sandbox cold-start them: warm pods would sit unused.
